@@ -1,0 +1,32 @@
+{
+  "name": "chuanban-antigravity-diag",
+  "version": "1.0.0",
+  "description": "Local read-only quota forecast, per-request cache-drop diagnostics, step_type=23 compaction billing, and CNY FX companion plugin for chuanban-antigravity-theme-patch.",
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": ">=22.13"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/shixiaogaoya/chuanban-antigravity-diag.git"
+  },
+  "homepage": "https://github.com/shixiaogaoya/chuanban-antigravity-diag#readme",
+  "bugs": {
+    "url": "https://github.com/shixiaogaoya/chuanban-antigravity-diag/issues"
+  },
+  "keywords": [
+    "antigravity",
+    "chuanban",
+    "diagnostics",
+    "quota",
+    "token-analytics",
+    "cache-drop"
+  ],
+  "scripts": {
+    "test": "node --test tests/*.test.mjs",
+    "install:plugin": "node install.mjs install --json",
+    "uninstall:plugin": "node install.mjs uninstall --json",
+    "status": "node install.mjs status --json"
+  }
+}

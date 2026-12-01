@@ -1,0 +1,6 @@
+{
+  "name": "chuanban-diag",
+  "displayName": "Chuanban Quota & Request Diagnostics",
+  "version": "1.0.0",
+  "description": "Local read-only quota, per-request cache-drop diagnostics, compaction billing, and CNY exchange rate companion for Chuanban Theme Patch."
+}

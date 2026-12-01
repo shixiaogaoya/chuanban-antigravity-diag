@@ -1,0 +1,89 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+
+export const DEFAULT_DIAG_CONFIG = {
+  currency: 'USD',
+  rememberLastTab: false,
+  fxManualRate: null,
+  fxFallbackRate: 7.25,
+  thresholds: {
+    maxIntervalSec: 300,
+    minContextTok: 16000,
+    minCacheRate: 0.5,
+    maxDropPct: 0.3
+  }
+};
+
+function clampNum(val, min, max, fallback) {
+  const n = Number(val);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.min(max, Math.max(min, n));
+}
+
+export function normalizeDiagConfig(raw = {}) {
+  const base = DEFAULT_DIAG_CONFIG;
+  const src = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+  const th = src.thresholds && typeof src.thresholds === 'object' ? src.thresholds : {};
+
+  let fxManualRate = null;
+  if (src.fxManualRate !== null && src.fxManualRate !== undefined && src.fxManualRate !== '') {
+    const m = Number(src.fxManualRate);
+    if (Number.isFinite(m) && m >= 1 && m <= 30) {
+      fxManualRate = Math.round(m * 10000) / 10000;
+    }
+  }
+
+  return {
+    currency: String(src.currency || base.currency).toUpperCase() === 'CNY' ? 'CNY' : 'USD',
+    rememberLastTab: Boolean(src.rememberLastTab),
+    fxManualRate,
+    fxFallbackRate: Math.round(clampNum(src.fxFallbackRate, 1, 30, base.fxFallbackRate) * 10000) / 10000,
+    thresholds: {
+      maxIntervalSec: Math.round(clampNum(th.maxIntervalSec, 30, 3600, base.thresholds.maxIntervalSec)),
+      minContextTok: Math.round(clampNum(th.minContextTok, 1000, 500000, base.thresholds.minContextTok)),
+      minCacheRate: Math.round(clampNum(th.minCacheRate, 0.05, 0.95, base.thresholds.minCacheRate) * 1000) / 1000,
+      maxDropPct: Math.round(clampNum(th.maxDropPct, 0.05, 0.95, base.thresholds.maxDropPct) * 1000) / 1000
+    }
+  };
+}
+
+export function atomicWriteJson(filePath, value) {
+  const dir = path.dirname(filePath);
+  fs.mkdirSync(dir, { recursive: true });
+  const tmpPath = path.join(dir, `.${path.basename(filePath)}.${crypto.randomUUID()}.tmp`);
+  try {
+    fs.writeFileSync(tmpPath, JSON.stringify(value, null, 2) + '\n', 'utf8');
+    fs.renameSync(tmpPath, filePath);
+  } finally {
+    try {
+      if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
+    } catch {}
+  }
+}
+
+export function loadDiagConfig(dataDir) {
+  const cfgPath = path.join(dataDir, 'diag-config.json');
+  try {
+    if (!fs.existsSync(cfgPath)) return normalizeDiagConfig(DEFAULT_DIAG_CONFIG);
+    const parsed = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
+    return normalizeDiagConfig(parsed);
+  } catch {
+    return normalizeDiagConfig(DEFAULT_DIAG_CONFIG);
+  }
+}
+
+export function saveDiagConfig(dataDir, patch = {}) {
+  const current = loadDiagConfig(dataDir);
+  const merged = normalizeDiagConfig({
+    ...current,
+    ...(patch && typeof patch === 'object' ? patch : {}),
+    thresholds: {
+      ...current.thresholds,
+      ...(patch?.thresholds && typeof patch.thresholds === 'object' ? patch.thresholds : {})
+    }
+  });
+  const cfgPath = path.join(dataDir, 'diag-config.json');
+  atomicWriteJson(cfgPath, merged);
+  return merged;
+}

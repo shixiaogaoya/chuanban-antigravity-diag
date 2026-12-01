@@ -1,0 +1,10 @@
+{
+  "display_name": "Chuanban Diag",
+  "description": "Local read-only SQLite request diagnostics, compaction billing, and CNY exchange rate sidecar.",
+  "command": "node",
+  "args": ["--disable-warning=ExperimentalWarning", "server.mjs"],
+  "env": {
+    "NODE_USE_ENV_PROXY": "1"
+  },
+  "restart_policy": "always"
+}
