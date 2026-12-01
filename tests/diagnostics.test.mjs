@@ -324,3 +324,49 @@ test('filters today range preset strictly from local midnight 00:00:00', () => {
     ['in-today', 'at-midnight']
   );
 });
+
+test('assigns shared reqId to primary conversation ahead of larger /btw fork snapshots', () => {
+  const baseTs = 1796000000;
+  const mainConv = {
+    cid: 'main-conv-1',
+    dbPath: '/db/main-conv-1.db',
+    dbSig: '100:10|0:0',
+    source: 'desktop',
+    sourceLabel: 'desktop',
+    title: 'Primary Task',
+    projectName: 'P1',
+    projectKey: 'p1',
+    isSubagent: false,
+    isSideQuestion: false,
+    rawCalls: [
+      { kind: 'regular', stepIdx: 1, gIdx: 0, ts: baseTs, model: 'Gemini 4 Neon (XHigh)', pool: 'Gemini', reqId: 'shared-req-1', inTok: 5000, cacheRead: 20000, outTok: 200 }
+    ],
+    compactionMarkers: []
+  };
+  const btwConv = {
+    cid: 'btw-conv-2',
+    dbPath: '/db/btw-conv-2.db',
+    dbSig: '101:20|0:0',
+    source: 'desktop',
+    sourceLabel: 'desktop',
+    title: '[/btw] Quick Question',
+    projectName: 'P1',
+    projectKey: 'p1',
+    isSubagent: false,
+    isSideQuestion: true,
+    rawCalls: [
+      { kind: 'regular', stepIdx: 1, gIdx: 0, ts: baseTs, model: 'Gemini 4 Neon (XHigh)', pool: 'Gemini', reqId: 'shared-req-1', inTok: 5000, cacheRead: 20000, outTok: 200 },
+      { kind: 'regular', stepIdx: 5, gIdx: 1, ts: baseTs + 20, model: 'Gemini 4 Neon (XHigh)', pool: 'Gemini', reqId: 'btw-only-1', inTok: 1000, cacheRead: 24000, outTok: 150 },
+      { kind: 'regular', stepIdx: 7, gIdx: 2, ts: baseTs + 40, model: 'Gemini 4 Neon (XHigh)', pool: 'Gemini', reqId: 'btw-only-2', inTok: 1200, cacheRead: 25000, outTok: 180 }
+    ],
+    compactionMarkers: []
+  };
+
+  // Deliberately pass btwConv first despite having more calls than mainConv
+  const out = queryDiagnosticsDataset([btwConv, mainConv], { rangePreset: 'all', dedupeForks: true });
+  assert.equal(out.summary.totalCalls, 3);
+  const shared = out.items.find((x) => x.reqId === 'shared-req-1');
+  assert.equal(shared?.cid, 'main-conv-1');
+  assert.equal(shared?.title, 'Primary Task');
+  assert.equal(out.items.filter((x) => x.cid === 'btw-conv-2').length, 2);
+});

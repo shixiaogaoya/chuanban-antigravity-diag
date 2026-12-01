@@ -33,7 +33,8 @@ function toUiEvent(item, conv) {
     projectKey: conv.projectKey,
     source: conv.source,
     sourceLabel: conv.sourceLabel,
-    isSubagent: Boolean(conv.isSubagent)
+    isSubagent: Boolean(conv.isSubagent),
+    isSideQuestion: Boolean(conv.isSideQuestion)
   };
   searchHayMap.set(ev, `${ev.title}\n${ev.projectName}\n${ev.cid}\n${ev.model}\n${ev.reqId}`.toLowerCase());
   return ev;
@@ -217,7 +218,10 @@ function buildCompiledIndex(
   conversations,
   { pricingCustomEntries = [], thresholds = DEFAULT_DIAG_CONFIG.thresholds } = {}
 ) {
+  const roleRank = (c) => (c.isSideQuestion ? 2 : c.isSubagent ? 1 : 0);
   const orderedConvs = [...conversations].sort((a, b) => {
+    const roleDiff = roleRank(a) - roleRank(b);
+    if (roleDiff !== 0) return roleDiff;
     const srcRank = (s) => (s === 'desktop' ? 0 : s === 'cli' ? 1 : 2);
     const r = srcRank(a.source) - srcRank(b.source);
     if (r !== 0) return r;

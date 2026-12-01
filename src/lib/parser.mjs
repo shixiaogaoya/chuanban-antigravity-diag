@@ -11,7 +11,7 @@ import {
 import { fieldToStr, getAllFields, getField, parsePackedVarints, parseProtoAll } from './proto.mjs';
 import { discoverConversationSources, getDbFileSig, withReadOnlyDb } from './sources.mjs';
 
-export const PARSER_SCHEMA_REV = 1;
+export const PARSER_SCHEMA_REV = 2;
 
 const textDecoder = new TextDecoder('utf-8', { fatal: false });
 const summariesCache = new Map();
@@ -212,6 +212,22 @@ function inspectStepMeta(metaBuf, isToolStep) {
   return { startSec, endSec, isExitPlan, compUsageFields };
 }
 
+function extractUserStepPromptSnippet(payloadBuf, maxChars = 40) {
+  if (!payloadBuf || !payloadBuf.length) return '';
+  try {
+    const top = parseProtoAll(payloadBuf);
+    for (const f19 of getAllFields(top, 19)) {
+      if (!f19?.buf) continue;
+      const sub = parseProtoAll(f19.buf);
+      const txt = fieldToStr(getField(sub, 2)).replace(/\s+/g, ' ').trim();
+      if (txt) {
+        return txt.length > maxChars ? `${txt.slice(0, maxChars - 1)}…` : txt;
+      }
+    }
+  } catch {}
+  return '';
+}
+
 function extractUserStepPlanConfig(payloadBuf) {
   if (!payloadBuf || !payloadBuf.length) return null;
   const top = parseProtoAll(payloadBuf);
@@ -302,11 +318,18 @@ export function parseConversationDetailDb(dbPath, statInfo) {
         return { ok: false, dbId, error: 'missing core tables' };
       }
 
+      let trajectoryType = 0;
       let trajParentId = '';
       let trajRootId = '';
       let trajWorkspaceUri = '';
       let trajProjectId = '';
       if (tables.has('trajectory_meta')) {
+        try {
+          const tmRow = db.prepare('SELECT trajectory_type FROM trajectory_meta LIMIT 1').get();
+          if (tmRow && tmRow.trajectory_type != null) {
+            trajectoryType = Number(tmRow.trajectory_type) || 0;
+          }
+        } catch {}
         try {
           const metaRows = db.prepare('SELECT key, value FROM trajectory_meta').all();
           const m = Object.fromEntries(metaRows.map((r) => [String(r.key || ''), String(r.value || '')]));
@@ -316,6 +339,26 @@ export function parseConversationDetailDb(dbPath, statInfo) {
           trajProjectId = m.project_id || '';
         } catch {}
       }
+
+      let forkParentId = '';
+      let forkStepIdx = -1;
+      if (tables.has('parent_references')) {
+        try {
+          const prefRows = db.prepare('SELECT idx, data FROM parent_references ORDER BY idx DESC').all();
+          for (const pr of prefRows) {
+            if (!pr?.data) continue;
+            const pf = parseProtoAll(pr.data);
+            const pCid = fieldToStr(getField(pf, 6)).trim();
+            if (pCid && pCid !== dbId) {
+              forkParentId = pCid;
+              forkStepIdx = Number(getField(pf, 2)?.v ?? -1);
+              break;
+            }
+          }
+        } catch {}
+      }
+      const isSideQuestion = trajectoryType === 22;
+      let sideQuestionTitle = '';
 
       const fallbackSec = Math.floor((statInfo?.mtimeMs || Date.now()) / 1000);
       const stepTs = new Map();
@@ -345,6 +388,9 @@ export function parseConversationDetailDb(dbPath, statInfo) {
               planCursor = { ...cfg, inPlanPhase: cfg.orchestrator };
               planTimeline.push({ ...planCursor, idx: r.idx });
             }
+            if (isSideQuestion && !sideQuestionTitle && r.idx > forkStepIdx) {
+              sideQuestionTitle = extractUserStepPromptSnippet(r.step_payload);
+            }
           } else if (r.step_type === 101 && r.step_payload && planCursor.orchestrator) {
             const headStr = textDecoder.decode(r.step_payload);
             if (headStr.includes('Plan mode is off:') && planCursor.inPlanPhase) {
@@ -359,6 +405,9 @@ export function parseConversationDetailDb(dbPath, statInfo) {
           stepByIdx.set(r.idx, { stepType: r.step_type, isExitPlan });
 
           if (r.step_type === 23) {
+            if (isSideQuestion && forkStepIdx >= 0 && r.idx <= forkStepIdx) {
+              continue;
+            }
             const cTs = endSec || startSec || fallbackSec;
             const durSec = startSec > 0 && endSec >= startSec ? endSec - startSec : 0;
             let emitted = false;
@@ -410,6 +459,7 @@ export function parseConversationDetailDb(dbPath, statInfo) {
       let firstParentId = '';
       let firstRootId = '';
       let firstSubagentType = '';
+      let firstForeignCascadeId = '';
 
       if (tables.has('gen_metadata')) {
         const genRows = db.prepare('SELECT idx, data FROM gen_metadata ORDER BY idx ASC').all();
@@ -429,6 +479,12 @@ export function parseConversationDetailDb(dbPath, statInfo) {
             if (k) kv[k] = fieldToStr(getField(pair, 2));
           }
 
+          const cascadeId = String(kv.cascade_id || '').trim();
+          if (cascadeId && dbId && cascadeId !== dbId) {
+            if (!firstForeignCascadeId) firstForeignCascadeId = cascadeId;
+            continue;
+          }
+
           const stepIndicesField = getField(top, 2);
           const stepIndices = stepIndicesField?.buf ? parsePackedVarints(stepIndicesField.buf) : [];
           const refStep = stepIndices.length > 0 ? stepIndices[0] : Number(kv.last_step_index) || 0;
@@ -446,7 +502,7 @@ export function parseConversationDetailDb(dbPath, statInfo) {
           const rawLabel = fieldToStr(getField(chat, 21));
           const enumId = getField(usage, 1)?.v || getField(chat, 3)?.v || 0;
           const apiProvider = getField(usage, 6)?.v || 0;
-          const reqId = fieldToStr(getField(usage, 7));
+          const reqId = fieldToStr(getField(usage, 7)) || String(kv.request_id || '').trim();
           if (enumId && (rawLabel || slug)) {
             localEnumMap[enumId] = { label: rawLabel, slug };
           }
@@ -512,6 +568,12 @@ export function parseConversationDetailDb(dbPath, statInfo) {
         dbId,
         mtimeSec: fallbackSec,
         meta: {
+          trajectoryType,
+          isSideQuestion,
+          forkParentId,
+          forkStepIdx,
+          firstForeignCascadeId,
+          sideQuestionTitle,
           parentId: trajParentId || firstParentId,
           rootId: trajRootId || firstRootId,
           subagentType: firstSubagentType,
@@ -679,14 +741,30 @@ export async function collectAllConversations({ dataDir = '', homeDir = os.homed
       }
 
       const sumInfo = sumMap.get(parsed.dbId);
-      const workspaceUris = sumInfo?.workspaceUris || parsed.meta?.workspaceUri || '';
-      const projectId = sumInfo?.projectId || parsed.meta?.projectId || '';
+      const isSideQuestion = Boolean(parsed.meta?.isSideQuestion || Number(parsed.meta?.trajectoryType) === 22);
+      const forkParentId = parsed.meta?.forkParentId || parsed.meta?.firstForeignCascadeId || '';
+      const baseParentId = sumInfo?.parentId || parsed.meta?.parentId || '';
+      const parentId = baseParentId || (isSideQuestion ? forkParentId : '');
+      const parentSum = parentId ? sumMap.get(parentId) : null;
+      const workspaceUris = sumInfo?.workspaceUris || parsed.meta?.workspaceUri || parentSum?.workspaceUris || '';
+      const projectId = sumInfo?.projectId || parsed.meta?.projectId || parentSum?.projectId || '';
       const proj = normalizeProjectInfo(workspaceUris, projectId);
-      const parentId = sumInfo?.parentId || parsed.meta?.parentId || '';
-      const isSubagent = Boolean(parentId || parsed.meta?.subagentType);
-      const title =
-        sumInfo?.title ||
-        (parsed.meta?.subagentType ? `${parsed.meta.subagentType} (${parsed.dbId.slice(0, 8)})` : `会话 ${parsed.dbId.slice(0, 8)}`);
+      const isSubagent =
+        !isSideQuestion && Boolean((sumInfo && sumInfo.nestingDepth > 0) || baseParentId || parsed.meta?.subagentType);
+
+      let title = sumInfo?.title || '';
+      if (!title) {
+        if (isSideQuestion) {
+          const sq = parsed.meta?.sideQuestionTitle || '';
+          if (sq) title = `[/btw] ${sq}`;
+          else if (parentSum?.title) title = `[/btw] ${parentSum.title}`;
+          else title = `[/btw] 支线提问 (${parsed.dbId.slice(0, 8)})`;
+        } else if (parsed.meta?.subagentType) {
+          title = `${parsed.meta.subagentType} (${parsed.dbId.slice(0, 8)})`;
+        } else {
+          title = `会话 ${parsed.dbId.slice(0, 8)}`;
+        }
+      }
 
       parsedEntries.push({
         cid: parsed.dbId,
@@ -698,11 +776,33 @@ export async function collectAllConversations({ dataDir = '', homeDir = os.homed
         projectKey: proj.key,
         projectName: proj.name,
         isSubagent,
+        isSideQuestion,
         parentId,
         mtimeSec: parsed.mtimeSec,
         rawCalls: parsed.rawCalls || [],
         compactionMarkers: parsed.compactionMarkers || []
       });
+    }
+  }
+
+  if (parsedEntries.length > 0) {
+    const byCid = new Map(parsedEntries.map((e) => [e.cid, e]));
+    for (const entry of parsedEntries) {
+      if (!entry.parentId) continue;
+      const parent = byCid.get(entry.parentId);
+      if (!parent) continue;
+      if (entry.projectKey === '__none__' && parent.projectKey && parent.projectKey !== '__none__') {
+        entry.projectKey = parent.projectKey;
+        entry.projectName = parent.projectName;
+      }
+      if (
+        entry.isSideQuestion &&
+        entry.title.startsWith('[/btw] 支线提问 (') &&
+        parent.title &&
+        !parent.title.startsWith('会话 ')
+      ) {
+        entry.title = `[/btw] ${parent.title}`;
+      }
     }
   }
 
