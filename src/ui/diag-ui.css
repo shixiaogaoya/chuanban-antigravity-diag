@@ -764,8 +764,14 @@
 
 #ag-diag-root .ag-diag-drawer-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
-  gap: 10px;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px 12px;
+}
+
+@container (max-width: 680px) {
+  #ag-diag-root .ag-diag-drawer-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
 }
 
 #ag-diag-root .ag-diag-field {
@@ -774,6 +780,26 @@
   gap: 4px;
   font-size: 11.5px;
   color: var(--ag-ta-muted);
+  min-width: 0;
+}
+
+#ag-diag-root .ag-diag-field--fx {
+  grid-column: span 2;
+}
+
+#ag-token-analytics-panel #ag-diag-root #ag-diag-fx-now {
+  flex-shrink: 0;
+  white-space: nowrap;
+  height: 32px;
+  box-sizing: border-box;
+  padding: 0 12px;
+  border-radius: 8px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-family: var(--font-sans);
+  font-size: 12px;
+  line-height: 1;
 }
 
 #ag-diag-root .ag-diag-drawer-actions {
@@ -781,25 +807,37 @@
   align-items: center;
   justify-content: flex-end;
   flex-wrap: wrap;
-  gap: 10px 14px;
-  margin-top: 10px;
+  gap: 10px 12px;
+  margin-top: 12px;
 }
 
 #ag-diag-root .ag-diag-drawer-toggles {
   display: inline-flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 12px;
+  gap: 10px;
   margin-right: auto;
+}
+
+#ag-diag-root .ag-diag-primary-btn,
+#ag-token-analytics-panel #ag-diag-root .ag-diag-drawer-actions .ag-ta-refresh {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 32px;
+  box-sizing: border-box;
+  padding: 0 14px;
+  border-radius: 8px;
+  font-family: var(--font-sans);
+  font-size: 12px;
+  line-height: 1;
+  white-space: nowrap;
 }
 
 #ag-diag-root .ag-diag-primary-btn {
   border: 1px solid var(--ag-ta-primary);
   background-color: var(--ag-ta-primary);
   color: var(--ag-ta-primary-fg);
-  border-radius: 7px;
-  padding: 5px 12px;
-  font-size: 12px;
   font-weight: 600;
   cursor: pointer;
 }
@@ -906,7 +944,7 @@
 #ag-diag-root .ag-diag-table {
   table-layout: fixed;
   width: 100%;
-  min-width: 660px;
+  min-width: 700px;
   border-collapse: collapse;
 }
 

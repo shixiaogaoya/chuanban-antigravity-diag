@@ -652,6 +652,7 @@
 
   // ---- Non-destructive USD <-> CNY Overview Rewriter ----
   function applyCurrencyToElement(el) {
+    if (!el || el.childElementCount > 0) return;
     rewriteCurrencyNode(el, currency, fxState?.rate);
   }
 
@@ -690,7 +691,9 @@
     try {
       const panel = document.getElementById(PANEL_ID);
       if (panel) {
-        panel.querySelectorAll('.ag-ta-cost-pill-val, .ag-ta-cost-cell').forEach(applyCurrencyToElement);
+        panel
+          .querySelectorAll('.ag-ta-cost-pill-val, .ag-ta-cost-cell, .ag-ta-kpi-val, .ag-ta-bar-val, .ag-ta-num-strong')
+          .forEach(applyCurrencyToElement);
       }
       const hmTip = document.getElementById(HM_TOOLTIP_ID);
       if (hmTip) {
@@ -1426,7 +1429,7 @@
     return (
       `<div class="ag-ta-card ag-diag-drawer">` +
       `  <div class="ag-diag-drawer-grid">` +
-      `    <label class="ag-diag-field">` +
+      `    <label class="ag-diag-field ag-diag-field--fx">` +
       `      <span>${en ? 'Manual USD→CNY Rate (empty = auto 24h)' : '手动固定汇率 (留空则每 24h 自动拉取)'}</span>` +
       `      <div style="display:flex;gap:6px;">` +
       `        <input id="ag-diag-cfg-fx" class="ag-ta-input ag-diag-num" type="number" step="0.01" min="1" max="30" placeholder="7.25" value="${esc(manualVal)}" />` +
@@ -1782,9 +1785,9 @@
       `        <colgroup>` +
       `          <col style="width:84px" />` +
       `          <col />` +
-      `          <col style="width:170px" />` +
-      `          <col style="width:120px" />` +
-      `          <col style="width:80px" />` +
+      `          <col style="width:162px" />` +
+      `          <col style="width:152px" />` +
+      `          <col style="width:84px" />` +
       `        </colgroup>` +
       `        <thead>` +
       `          <tr>` +
