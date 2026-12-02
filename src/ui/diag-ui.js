@@ -27,7 +27,7 @@
   const REMEMBER_TAB_KEY = 'ag-diag-remember-tab-v1';
   const LAST_TAB_KEY = 'ag-diag-last-tab-v1';
   const QUOTA_STORAGE_KEY = 'ag-diag-quota-cache-v1';
-  const PAGESIZE_STORAGE_KEY = 'ag-diag-pagesize-v1';
+  const PAGESIZE_STORAGE_KEY = 'ag-diag-pagesize-v2';
   const QUOTA_TTL_MS = 60000;
   const ALLOWED_PAGE_SIZES = [20, 50, 100, 200];
 
@@ -159,9 +159,9 @@
   function readStoredPageSize() {
     try {
       const n = Number(window.localStorage.getItem(PAGESIZE_STORAGE_KEY));
-      return ALLOWED_PAGE_SIZES.includes(n) ? n : 50;
+      return ALLOWED_PAGE_SIZES.includes(n) ? n : 20;
     } catch {
-      return 50;
+      return 20;
     }
   }
 

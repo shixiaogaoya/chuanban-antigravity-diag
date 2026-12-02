@@ -267,6 +267,11 @@ test('supports 1h range preset, pageSize (20/100/200), page clamping, and fast 2
     });
   }
 
+  // Default pageSize is 20 when omitted
+  const qDefault = queryDiagnosticsDataset(convs, { rangePreset: '1h', page: 1 }, { nowSec });
+  assert.equal(qDefault.pagination.pageSize, 20);
+  assert.equal(qDefault.items.length, 20);
+
   // Warm compile (first pass builds pre-sorted descending index)
   const q1h = queryDiagnosticsDataset(convs, { rangePreset: '1h', pageSize: 20, page: 1 }, { nowSec });
   assert.equal(q1h.pagination.pageSize, 20);

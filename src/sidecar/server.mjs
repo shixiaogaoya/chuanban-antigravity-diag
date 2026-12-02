@@ -433,7 +433,7 @@ function coerceJsonParam(val) {
 function normalizeHttpQueryParams(raw = {}) {
   const out = { ...(raw && typeof raw === 'object' ? raw : {}) };
   if (out.page !== undefined) out.page = Number(out.page) || 1;
-  if (out.pageSize !== undefined) out.pageSize = Number(out.pageSize) || 50;
+  if (out.pageSize !== undefined) out.pageSize = Number(out.pageSize) || 20;
   if (out.sinceSec !== undefined) out.sinceSec = Number(out.sinceSec) || 0;
   if (out.untilSec !== undefined) out.untilSec = Number(out.untilSec) || 0;
   if (out.dedupeForks === 'false' || out.dedupeForks === '0') out.dedupeForks = false;

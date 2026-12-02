@@ -348,7 +348,7 @@ export function queryDiagnosticsDataset(
     dedupeForks = true,
     poolWindows = [],
     page = 1,
-    pageSize = 50
+    pageSize = 20
   } = params || {};
 
   let sinceSec = Number(rawSinceSec) || 0;
@@ -479,7 +479,7 @@ export function queryDiagnosticsDataset(
   const totalCtx = summary.inTok + summary.cacheRead;
   summary.avgCacheRate = totalCtx > 0 ? summary.cacheRead / totalCtx : null;
 
-  const safePageSize = Math.min(200, Math.max(10, Math.floor(Number(pageSize) || 50)));
+  const safePageSize = Math.min(200, Math.max(10, Math.floor(Number(pageSize) || 20)));
   const totalItems = finalFiltered.length;
   const totalPages = Math.max(1, Math.ceil(totalItems / safePageSize));
   const safePage = Math.min(totalPages, Math.max(1, Math.floor(Number(page) || 1)));

@@ -5,7 +5,7 @@
   const { computeQuotaPace, formatQuotaForecast, shortModelName, calcBarFillPct } = logic;
 
   const CURRENCY_STORAGE_KEY = 'ag-diag-currency-v1';
-  const PAGESIZE_STORAGE_KEY = 'ag-diag-pagesize-v1';
+  const PAGESIZE_STORAGE_KEY = 'ag-diag-pagesize-v2';
   const ALLOWED_PAGE_SIZES = [20, 50, 100, 200];
 
   const apiFetch = (urlPath, opts = {}) => {
@@ -38,9 +38,9 @@
   function readStoredPageSize() {
     try {
       const n = Number(window.localStorage.getItem(PAGESIZE_STORAGE_KEY));
-      return ALLOWED_PAGE_SIZES.includes(n) ? n : 50;
+      return ALLOWED_PAGE_SIZES.includes(n) ? n : 20;
     } catch {
-      return 50;
+      return 20;
     }
   }
 
@@ -140,6 +140,9 @@
     const sym = isCny ? '¥' : '$';
     if (val <= 0) return mode === 'cell' ? `${sym}0` : `${sym}0.00`;
     if (val < 0.01) return mode === 'exact' ? `${sym}${val.toFixed(4)}` : `<${sym}0.01`;
+    if (mode === 'table') {
+      return `${sym}${val.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+    }
     if (mode === 'exact') {
       return `${sym}${val.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 3 })}`;
     }
@@ -226,8 +229,8 @@
 
     $('ag-diag-brand-title').textContent = en ? 'Quota & Request Diagnostics' : '额度与请求诊断';
     $('ag-diag-brand-sub').textContent = en
-      ? 'Read-only local SQLite diagnostics · Quota exhaustion pace · Cache-drop & compaction cost'
-      : '本地只读 SQLite 诊断 · 配额耗尽预测 · 掉缓存与压缩损耗估算';
+      ? 'Read-only local SQLite · Quota pace prediction · Cache-drop & compaction cost'
+      : '只读扫描本地会话库 · 配额耗尽预测 · 掉缓存与压缩损耗估算';
     $('ag-diag-local-title').textContent = en ? 'Local Request Diagnostics' : '本地请求诊断';
     $('ag-diag-th-time').textContent = en ? 'Time' : '时间';
     $('ag-diag-th-sess').textContent = en ? 'Session / Model' : '会话 / 模型';
@@ -258,17 +261,22 @@
           ? en
             ? `Cached ¥${rateVal}`
             : `缓存 ¥${rateVal}`
-          : `1$ ≈ ¥${rateVal}`;
+          : `$1 ≈ ¥${rateVal}`;
     fxPill.title = en
       ? 'Click to configure FX rate & cache-drop diagnostic thresholds'
       : '点击设置汇率与掉缓存诊断阈值';
 
     const busy = quotaLoading || diagLoading;
-    $('ag-diag-refresh-all').textContent = busy ? (en ? 'Syncing…' : '同步中…') : en ? 'Refresh' : '刷新';
-    $('ag-diag-refresh-all').title = en
+    const refreshBtn = $('ag-diag-refresh-all');
+    refreshBtn.classList.toggle('spinning', busy);
+    refreshBtn.setAttribute('aria-label', en ? 'Refresh' : '刷新');
+    refreshBtn.title = en
       ? 'Refresh live quotas and request logs (Shift+Click to rebuild SQLite index)'
       : '刷新实时额度与请求明细（Shift+点击强制重扫索引）';
-    $('ag-diag-settings-btn').textContent = `⚙ ${en ? 'Rules & FX' : '阈值与汇率'}`;
+
+    const settingsLbl = $('ag-diag-settings-lbl');
+    if (settingsLbl) settingsLbl.textContent = en ? 'Rules' : '规则';
+    $('ag-diag-settings-btn').title = en ? 'Configure manual FX rate & thresholds' : '配置手动汇率与掉缓存阈值';
 
     document.querySelectorAll('#ag-diag-curr-sw .diag-seg-btn').forEach((btn) => {
       btn.classList.toggle('active', btn.getAttribute('data-diag-cur') === currency);
@@ -357,6 +365,7 @@
           const pct = Math.round(b.remainingFraction * 100);
           const locked = !isWeekly && isWeeklyExhausted;
           const lvl = locked ? 'locked' : pct <= 10 ? 'crit' : pct <= 25 ? 'warn' : 'ok';
+          const pctText = locked ? '--' : `${pct}%`;
           const resetRight = locked
             ? en
               ? 'Weekly 0%'
@@ -374,7 +383,7 @@
                 : '满额未计时';
           const winStartSec = b.resetSec ? b.resetSec - winSec : 0;
           const pinKey = `${g.poolKey}:${b.window}`;
-          const isPinned = queryState.pinnedWindowKey === pinKey;
+          const isPinned = !locked && queryState.pinnedWindowKey === pinKey;
 
           const paceInfo = computeQuotaPace({
             remainingFraction: b.remainingFraction,
@@ -414,16 +423,16 @@
           }
 
           const clickAttrs =
-            winStartSec > 0
+            !locked && winStartSec > 0
               ? `data-pin-pool="${esc(g.poolKey)}" data-pin-since="${winStartSec}" data-pin-key="${esc(pinKey)}" data-pin-lbl="${esc(`${poolTitle} · ${label}`)}"`
               : '';
           const pinChip =
-            winStartSec > 0
+            !locked && winStartSec > 0
               ? `<span class="diag-q-pin-chip">${isPinned ? (en ? 'Filtered ×' : '筛选中 ×') : en ? 'Filter' : '筛选此周期'}</span>`
               : '';
 
-          const fillWidth = calcBarFillPct(pct);
-          const showMarker = markerPct !== null && markerPct !== undefined && pct > 0;
+          const fillWidth = locked ? 0 : calcBarFillPct(pct);
+          const showMarker = !locked && markerPct !== null && markerPct !== undefined && pct > 0;
 
           return (
             `<div class="diag-q-row ${isPinned ? 'active' : ''} ${locked ? 'diag-q-row--locked' : ''}" ${clickAttrs} title="${esc(tipParts.join(' | '))}">` +
@@ -433,11 +442,11 @@
             pinChip +
             `    </span>` +
             `    <span class="diag-q-right diag-num">` +
-            `      <strong class="diag-q-pct" data-lvl="${lvl}">${pct}%</strong>` +
+            `      <strong class="diag-q-pct" data-lvl="${lvl}">${pctText}</strong>` +
             `      <span class="diag-q-cd">${esc(resetRight)}</span>` +
             `    </span>` +
             `  </div>` +
-            `  <div class="diag-q-track" data-empty="${fillWidth === 0 ? '1' : '0'}">` +
+            `  <div class="diag-q-track" data-empty="${fillWidth === 0 ? '1' : '0'}" data-locked="${locked ? '1' : '0'}">` +
             `    <div class="diag-q-track-clip"><div class="diag-q-fill" data-lvl="${lvl}" style="width:${fillWidth}%"></div></div>` +
             (showMarker ? `<span class="diag-q-marker" style="left:${markerPct}%"></span>` : '') +
             `  </div>` +
@@ -521,30 +530,43 @@
     const en = isEn();
     const th = diagConfig?.thresholds || {};
     const manualVal = diagConfig?.fxManualRate ? String(diagConfig.fxManualRate) : '';
+    const rateNow = Number(fxState?.rate || 7.25).toFixed(2);
+    const fxModeHint =
+      fxState?.mode === 'manual'
+        ? en
+          ? `Fixed manually at ¥${rateNow}`
+          : `已手动固定 $1 = ¥${rateNow}`
+        : fxState?.stale
+          ? en
+            ? `Using cached rate $1 ≈ ¥${rateNow}`
+            : `离线缓存 $1 ≈ ¥${rateNow}`
+          : en
+            ? `Auto-updated (24h): $1 ≈ ¥${rateNow}`
+            : `24h 自动汇率：当前 $1 ≈ ¥${rateNow}`;
+
     return (
       `<div class="diag-card diag-drawer">` +
-      `  <div class="diag-drawer-grid">` +
-      `    <label class="diag-field diag-field--fx">` +
-      `      <span>${en ? 'Manual USD→CNY Rate (empty = auto 24h)' : '手动固定汇率 (留空则每 24h 自动拉取)'}</span>` +
-      `      <div class="diag-fx-row">` +
-      `        <input id="ag-diag-cfg-fx" class="diag-input diag-num" type="number" step="0.01" min="1" max="30" placeholder="7.25" value="${esc(manualVal)}" />` +
-      `        <button type="button" id="ag-diag-fx-now" class="diag-btn">${en ? 'Fetch Live' : '立即更新汇率'}</button>` +
-      `      </div>` +
-      `    </label>` +
+      `  <div class="diag-drawer-fx-bar">` +
+      `    <span class="diag-drawer-fx-lbl">${en ? 'Manual USD→CNY Rate' : '手动固定汇率 (留空则 24h 自动)'}</span>` +
+      `    <input id="ag-diag-cfg-fx" class="diag-input diag-num" type="number" step="0.01" min="1" max="30" placeholder="${rateNow}" value="${esc(manualVal)}" />` +
+      `    <button type="button" id="ag-diag-fx-now" class="diag-btn">${en ? 'Fetch Live' : '立即更新汇率'}</button>` +
+      `    <span class="diag-drawer-fx-note diag-num">${esc(fxModeHint)}</span>` +
+      `  </div>` +
+      `  <div class="diag-drawer-th-grid">` +
       `    <label class="diag-field">` +
-      `      <span>${en ? 'Max Short-Interval (sec)' : '短间隔上限 (秒)'}</span>` +
+      `      <span>${en ? 'Short-Interval Cap (s)' : '短间隔上限 (秒)'}</span>` +
       `      <input id="ag-diag-cfg-int" class="diag-input diag-num" type="number" min="30" max="3600" value="${Number(th.maxIntervalSec || 300)}" />` +
       `    </label>` +
       `    <label class="diag-field">` +
-      `      <span>${en ? 'Min Context (tokens)' : '最小上下文门槛 (tokens)'}</span>` +
+      `      <span>${en ? 'Min Context (tokens)' : '最小上下文 (tokens)'}</span>` +
       `      <input id="ag-diag-cfg-ctx" class="diag-input diag-num" type="number" min="1000" max="500000" step="1000" value="${Number(th.minContextTok || 16000)}" />` +
       `    </label>` +
       `    <label class="diag-field">` +
-      `      <span>${en ? 'Min Cache Hit (%)' : '低命中率红线 (%)'}</span>` +
+      `      <span>${en ? 'Low Cache Hit (%)' : '低命中红线 (%)'}</span>` +
       `      <input id="ag-diag-cfg-hit" class="diag-input diag-num" type="number" min="5" max="95" value="${Math.round(Number(th.minCacheRate ?? 0.5) * 100)}" />` +
       `    </label>` +
       `    <label class="diag-field">` +
-      `      <span>${en ? 'Sudden Drop Threshold (%)' : '骤降幅度红线 (%)'}</span>` +
+      `      <span>${en ? 'Sudden Drop (%)' : '骤降幅度 (%)'}</span>` +
       `      <input id="ag-diag-cfg-drop" class="diag-input diag-num" type="number" min="5" max="95" value="${Math.round(Number(th.maxDropPct ?? 0.3) * 100)}" />` +
       `    </label>` +
       `  </div>` +
@@ -555,8 +577,8 @@
       `        <span>${en ? 'Fold Fork Duplicates' : '折叠分支重复调用'}</span>` +
       `      </label>` +
       `    </div>` +
-      `    <button type="button" id="ag-diag-cfg-save" class="diag-primary-btn">${en ? 'Save & Re-evaluate' : '保存并重新诊断'}</button>` +
       `    <button type="button" id="ag-diag-cfg-close" class="diag-btn">${en ? 'Close' : '收起'}</button>` +
+      `    <button type="button" id="ag-diag-cfg-save" class="diag-primary-btn">${en ? 'Save & Re-evaluate' : '保存并重新诊断'}</button>` +
       `  </div>` +
       `</div>`
     );
@@ -591,7 +613,7 @@
       }">` +
       `    <div class="diag-kpi-top">` +
       `      <span class="diag-kpi-lbl">${en ? 'Total Calls' : '全部调用'}</span>` +
-      `      <span class="diag-kpi-chip">${isAllActive ? (en ? 'Active' : '当前视图') : en ? 'Show All' : '查看全部'}</span>` +
+      `      <span class="diag-kpi-chip">${isAllActive ? (en ? 'Active' : '当前') : en ? 'Show All' : '全部'}</span>` +
       `    </div>` +
       `    <div class="diag-kpi-val-row">` +
       `      <span class="diag-kpi-val-main-wrap"><span class="diag-kpi-main diag-num">${sum.totalCalls}</span>${en ? '' : '<span class="diag-kpi-unit">次</span>'}</span>` +
@@ -632,7 +654,6 @@
       `  <div class="diag-kpi-card">` +
       `    <div class="diag-kpi-top">` +
       `      <span class="diag-kpi-lbl">${en ? 'Avg Cache Hit' : '缓存命中率'}</span>` +
-      `      <span class="diag-kpi-readonly-tag">${en ? 'Read-only' : '只读'}</span>` +
       `    </div>` +
       `    <div class="diag-kpi-val-row">` +
       `      <span class="diag-kpi-main diag-num">${hitPctStr}</span>` +
@@ -688,9 +709,9 @@
         const rowCls = isDrop ? 'diag-row-drop' : isComp ? 'diag-row-comp' : '';
         const nonDesktopBadge =
           it.source === 'cli'
-            ? '<span class="diag-badge">CLI</span>'
+            ? '<span class="diag-src-tag">CLI</span>'
             : it.source === 'wsl'
-              ? '<span class="diag-badge">WSL2</span>'
+              ? '<span class="diag-src-tag">WSL2</span>'
               : '';
         const badgeHtml = renderStatusBadgeHtml(it);
         const compactModel = shortModelName(it.model);
@@ -700,13 +721,13 @@
           isDrop && it.prevCacheRate !== null
             ? `<span class="diag-num">${Math.round(it.prevCacheRate * 100)}%→${Math.round((it.cacheRate || 0) * 100)}%</span>${
                 it.wasteUsd > 0
-                  ? ` · ${en ? 'extra ' : '多花 '}<span class="diag-num">${esc(fmtCost(it.wasteUsd, { mode: 'exact' }))}</span>`
+                  ? ` · ${en ? 'extra ' : '多花 '}<span class="diag-num">${esc(fmtCost(it.wasteUsd, { mode: 'table' }))}</span>`
                   : ''
               }`
             : '';
 
         return (
-          `<tr class="${rowCls}" title="${esc(`#${it.stepIdx} · ${it.model} · ${fmtTimeShort(it.ts)}`)}">` +
+          `<tr class="${rowCls}" title="${esc(`#${it.stepIdx} · ${it.model} · ${fmtTimeShort(it.ts)} · ${fmtCost(it.costUsd, { mode: 'exact' })}`)}">` +
           `  <td class="diag-num diag-td-time">` +
           `    <div>${esc(fmtTimeCompact(it.ts))}</div>` +
           (nonDesktopBadge ? `<div class="diag-sub-meta">${nonDesktopBadge}</div>` : '') +
@@ -727,7 +748,7 @@
           `    <div class="diag-num ${isDrop ? 'diag-lowcache' : ''}">${esc(cacheAndDelta)}</div>` +
           (dropSubHtml ? `<div class="diag-waste">${dropSubHtml}</div>` : '') +
           `  </td>` +
-          `  <td class="diag-ta-num diag-num" style="font-weight:600;">${esc(fmtCost(it.costUsd, { mode: 'exact' }))}</td>` +
+          `  <td class="diag-ta-num diag-num" style="font-weight:600;">${esc(fmtCost(it.costUsd, { mode: 'table' }))}</td>` +
           `</tr>`
         );
       })
