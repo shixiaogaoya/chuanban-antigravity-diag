@@ -1,10 +1,29 @@
 {
-  "display_name": "Chuanban Diag",
-  "description": "Local read-only SQLite request diagnostics, compaction billing, and CNY exchange rate sidecar.",
+  "display_name": "额度与诊断",
+  "description": "Local read-only model-pool quota pace forecast, per-request cache-drop diagnostics, compaction billing, and CNY exchange rate.",
   "command": "node",
   "args": ["--disable-warning=ExperimentalWarning", "server.mjs"],
   "env": {
     "NODE_USE_ENV_PROXY": "1"
   },
-  "restart_policy": "always"
+  "restart_policy": "always",
+  "has_web_ui": true,
+  "agent_permissions": {
+    "allows_user_interactions": false
+  },
+  "ui_config": {
+    "display_name": "额度与诊断",
+    "views": [
+      {
+        "path": "/pane",
+        "entrypoint": "SIDECAR_UI_ENTRYPOINT_AUX_PANE",
+        "title": "额度与诊断"
+      },
+      {
+        "path": "/global",
+        "entrypoint": "SIDECAR_UI_ENTRYPOINT_SIDEBAR",
+        "title": "额度与诊断"
+      }
+    ]
+  }
 }

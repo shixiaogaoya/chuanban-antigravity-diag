@@ -1,0 +1,127 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>额度与诊断</title>
+    <script src="/preload.js"></script>
+    <link rel="stylesheet" href="/app.css" />
+  </head>
+  <body>
+    <div id="ag-diag-shell" class="diag-shell">
+      <header class="diag-topbar">
+        <div class="diag-top-left">
+          <div class="diag-brand">
+            <svg class="diag-logo" width="22" height="22" viewBox="0 0 64 64" fill="none" aria-hidden="true">
+              <rect x="4" y="4" width="56" height="56" rx="14" fill="#121D28" />
+              <rect x="4.75" y="4.75" width="54.5" height="54.5" rx="13.25" stroke="#FFFFFF" stroke-opacity="0.16" stroke-width="1.5" />
+              <path d="M16.5 41.5A18.5 18.5 0 1 1 47.5 41.5" stroke="#FFFFFF" stroke-opacity="0.16" stroke-width="5" stroke-linecap="round" />
+              <path d="M16.5 41.5A18.5 18.5 0 0 1 44.5 18.6" stroke="#34D399" stroke-width="5" stroke-linecap="round" />
+              <path d="M15 36.5H23.5L28 26L34.5 44L40 31.5L43.5 36.5H49" stroke="#FB923C" stroke-width="3.6" stroke-linecap="round" stroke-linejoin="round" />
+              <circle cx="44.5" cy="18.6" r="3.4" fill="#6EE7B7" />
+            </svg>
+            <div class="diag-brand-copy">
+              <div class="diag-brand-line">
+                <h1 id="ag-diag-brand-title" class="diag-brand-title">额度与请求诊断</h1>
+                <span id="ag-diag-tier-badge" class="diag-badge diag-num" hidden></span>
+              </div>
+              <p id="ag-diag-brand-sub" class="diag-brand-sub">本地只读 SQLite 诊断 · 配额耗尽预测 · 掉缓存与压缩损耗估算</p>
+            </div>
+          </div>
+        </div>
+        <div class="diag-top-right">
+          <div id="ag-diag-curr-sw" class="diag-seg" role="group" aria-label="币种切换">
+            <button type="button" class="diag-seg-btn active" data-diag-cur="USD">$ USD</button>
+            <button type="button" class="diag-seg-btn" data-diag-cur="CNY">¥ CNY</button>
+          </div>
+          <button type="button" id="ag-diag-fx-pill" class="diag-fx-pill diag-num" title="点击设置汇率与掉缓存诊断阈值">
+            1$ ≈ ¥7.25
+          </button>
+          <button type="button" id="ag-diag-refresh-all" class="diag-btn" title="刷新实时额度与请求明细（Shift+点击强制重扫索引）">
+            刷新
+          </button>
+          <button type="button" id="ag-diag-settings-btn" class="diag-btn" title="配置手动汇率与掉缓存阈值">
+            ⚙ 阈值与汇率
+          </button>
+        </div>
+      </header>
+
+      <main id="ag-diag-root" class="diag-root">
+        <div id="ag-diag-quota-zone"></div>
+        <div id="ag-diag-drawer-zone"></div>
+        <div id="ag-diag-banner-zone"></div>
+
+        <section class="diag-local-sec">
+          <div class="diag-sec-bar">
+            <div class="diag-sec-left">
+              <h2 id="ag-diag-local-title" class="diag-sec-title">本地请求诊断</h2>
+              <span id="ag-diag-total-meta" class="diag-inline-meta diag-num"></span>
+              <div id="ag-diag-pins-zone" class="diag-pins-inline" hidden></div>
+            </div>
+            <div class="diag-sec-right">
+              <div id="ag-diag-range-sw" class="diag-seg" role="group" aria-label="时间范围">
+                <button type="button" class="diag-seg-btn active" data-drange="1h">1h</button>
+                <button type="button" class="diag-seg-btn" data-drange="today">今天</button>
+                <button type="button" class="diag-seg-btn" data-drange="7d">7天</button>
+                <button type="button" class="diag-seg-btn" data-drange="30d">30天</button>
+                <button type="button" class="diag-seg-btn" data-drange="all">全部</button>
+              </div>
+            </div>
+          </div>
+
+          <div id="ag-diag-kpi-zone"></div>
+
+          <section class="diag-card diag-req-sec">
+            <div class="diag-toolbar">
+              <div id="ag-diag-status-sw" class="diag-seg" role="group" aria-label="状态筛选">
+                <button type="button" class="diag-seg-btn active" data-dst="all">全部</button>
+                <button type="button" class="diag-seg-btn" data-dst="cache_drop">掉缓存</button>
+                <button type="button" class="diag-seg-btn" data-dst="compaction">压缩</button>
+                <button type="button" class="diag-seg-btn" data-dst="post_compaction">压缩重建</button>
+              </div>
+              <div class="diag-search-box">
+                <input id="ag-diag-search" class="diag-input" type="text" placeholder="搜索会话标题、项目、模型或 reqId…" />
+                <button type="button" id="ag-diag-search-clear" class="diag-search-clear" title="清空搜索" hidden>×</button>
+              </div>
+              <select id="ag-diag-model-sel" class="diag-select"></select>
+              <select id="ag-diag-src-sel" class="diag-select" hidden></select>
+              <button type="button" id="ag-diag-reset-all" class="diag-reset-all" hidden>重置筛选</button>
+            </div>
+
+            <div class="diag-table-scroll">
+              <table class="diag-table">
+                <colgroup>
+                  <col style="width:88px" />
+                  <col />
+                  <col style="width:166px" />
+                  <col style="width:154px" />
+                  <col style="width:88px" />
+                </colgroup>
+                <thead>
+                  <tr>
+                    <th id="ag-diag-th-time">时间</th>
+                    <th id="ag-diag-th-sess">会话 / 模型</th>
+                    <th id="ag-diag-th-tok" class="diag-num">新入 / 缓读 / 输出</th>
+                    <th id="ag-diag-th-hit" class="diag-num">命中率 · 间隔</th>
+                    <th id="ag-diag-th-cost" class="diag-num">单次费用</th>
+                  </tr>
+                </thead>
+                <tbody id="ag-diag-tbody"></tbody>
+              </table>
+            </div>
+
+            <div id="ag-diag-foot-zone" class="diag-foot"></div>
+          </section>
+        </section>
+      </main>
+
+      <footer class="diag-footer">
+        <span id="ag-diag-footer-disclaimer">按公开 API 标价离线估算，仅供排查参考，非实际账单扣费 · 仅只读本地会话库</span>
+        <span id="ag-diag-perf-meta" class="diag-num"></span>
+      </footer>
+    </div>
+
+    <script src="/diag-logic.js"></script>
+    <script src="/app.js"></script>
+  </body>
+</html>

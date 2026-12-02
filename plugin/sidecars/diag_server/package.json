@@ -1,0 +1,6 @@
+{
+  "name": "chuanban-diag-sidecar",
+  "version": "2.0.0",
+  "type": "module",
+  "description": "Native Antigravity Sidecar Web UI for Chuanban Quota & Diagnostics"
+}

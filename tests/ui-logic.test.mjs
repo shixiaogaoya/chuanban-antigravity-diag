@@ -6,10 +6,14 @@ import { fileURLToPath } from 'node:url';
 import { normalizeDiagConfig } from '../src/lib/config.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const uiPath = path.resolve(__dirname, '..', 'src', 'ui', 'diag-ui.js');
-const uiSource = fs.readFileSync(uiPath, 'utf8');
-const match = uiSource.match(/\/\*\s*DIAG_PURE_LOGIC_START\s*\*\/([\s\S]*?)\/\*\s*DIAG_PURE_LOGIC_END\s*\*\//);
-assert.ok(match, 'DIAG_PURE_LOGIC_START / END block must exist in diag-ui.js');
+const logicPath = path.resolve(__dirname, '..', 'src', 'ui', 'diag-logic.js');
+const logicSource = fs.readFileSync(logicPath, 'utf8');
+const match = logicSource.match(/\/\*\s*DIAG_PURE_LOGIC_START\s*\*\/([\s\S]*?)\/\*\s*DIAG_PURE_LOGIC_END\s*\*\//);
+assert.ok(match, 'DIAG_PURE_LOGIC_START / END block must exist in diag-logic.js');
+
+const legacyUiPath = path.resolve(__dirname, '..', 'src', 'ui', 'diag-ui.js');
+const legacyUiSource = fs.readFileSync(legacyUiPath, 'utf8');
+assert.match(legacyUiSource, /ctx\?\.version/, 'legacy diag-ui.js must bail out cleanly on theme-patch >= v6.2.0');
 
 const {
   computeQuotaPace,

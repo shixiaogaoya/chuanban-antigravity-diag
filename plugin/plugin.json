@@ -1,6 +1,12 @@
 {
   "name": "chuanban-diag",
-  "displayName": "Chuanban Quota & Request Diagnostics",
-  "version": "1.0.0",
-  "description": "Local read-only quota, per-request cache-drop diagnostics, compaction billing, and CNY exchange rate companion for Chuanban Theme Patch."
+  "display_name": "Chuanban Quota & Diagnostics",
+  "displayName": "Chuanban Quota & Diagnostics",
+  "version": "2.0.0",
+  "logo": "assets/logo.svg",
+  "description": "Native Antigravity 2.37.0+ Sidecar UI plugin for live model-pool quota pace prediction, local SQLite cache-drop diagnostics, step_type=23 compaction billing, and CNY exchange rate.",
+  "author": {
+    "name": "shixiaogaoya",
+    "url": "https://github.com/shixiaogaoya/chuanban-antigravity-diag"
+  }
 }

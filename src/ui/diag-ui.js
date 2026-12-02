@@ -7,6 +7,10 @@
   if (window.top !== window) return;
   if (window.location && String(window.location.protocol || '').startsWith('plugin:')) return;
   if (ctx?.config?.enabled === false) return;
+  if (ctx?.version && typeof ctx.version === 'string') {
+    const m = ctx.version.match(/^(\d+)\.(\d+)/);
+    if (m && (Number(m[1]) > 6 || (Number(m[1]) === 6 && Number(m[2]) >= 2))) return;
+  }
 
   if (typeof window.__ag_teardown_diag_ui_fn === 'function') {
     try {

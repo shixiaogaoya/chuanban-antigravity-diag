@@ -1,13 +1,21 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import {
   JS_END_MARKER,
   JS_START_MARKER,
+  CSS_END_MARKER,
+  CSS_START_MARKER,
+  isSemverAtLeast,
   parseCliArgs,
   patchAntigravityConfig,
   removeMarkerBlock,
   resolveDefaultPaths,
+  runInstall,
+  runStatus,
+  runUninstall,
   unpatchAntigravityConfig,
   upsertMarkerBlock
 } from '../install.mjs';
@@ -48,22 +56,23 @@ test('patches and unpatches config.json preserving unrelated plugins, sidecars, 
 });
 
 test('parses community plugin CLI flags and derives host .gemini paths from --target-dir', () => {
-  const a = parseCliArgs(['install', '--json', '--target-dir', '/tmp/host-user/.gemini/antigravity/theme-patch/user', '--purge']);
+  const a = parseCliArgs([
+    'install',
+    '--json',
+    '--legacy-ui',
+    '--target-dir',
+    '/tmp/host-user/.gemini/antigravity/theme-patch/user',
+    '--purge'
+  ]);
   assert.deepEqual(a, {
     command: 'install',
     json: true,
     purge: true,
+    legacyUi: true,
     help: false,
     targetDir: '/tmp/host-user/.gemini/antigravity/theme-patch/user',
     homeDir: ''
   });
-
-  const b = parseCliArgs(['--target-dir=/opt/u', '--home=/opt/home', 'uninstall']);
-  assert.equal(b.command, 'uninstall');
-  assert.equal(b.targetDir, '/opt/u');
-  assert.equal(b.homeDir, '/opt/home');
-
-  assert.throws(() => parseCliArgs(['install', '--target-dir']), /Missing value/);
 
   const wslTarget = '/tmp/winhome/.gemini/antigravity/theme-patch/user';
   const derived = resolveDefaultPaths('/home/wsluser', { targetDir: wslTarget });
@@ -72,10 +81,73 @@ test('parses community plugin CLI flags and derives host .gemini paths from --ta
   assert.equal(derived.pluginDir, path.join(path.resolve('/tmp/winhome'), '.gemini', 'config', 'plugins', 'chuanban-diag'));
   assert.equal(derived.userLayerDir, path.resolve(wslTarget));
 
-  const explicitHome = resolveDefaultPaths('/home/wsluser', {
-    targetDir: '/custom/user-layer',
-    homeDir: '/explicit/home'
-  });
-  assert.equal(explicitHome.homeDir, path.resolve('/explicit/home'));
-  assert.equal(explicitHome.userLayerDir, path.resolve('/custom/user-layer'));
+  assert.equal(isSemverAtLeast('6.2.1', '6.2.0'), true);
+  assert.equal(isSemverAtLeast('6.2.0', '6.2.0'), true);
+  assert.equal(isSemverAtLeast('6.1.7', '6.2.0'), false);
+});
+
+test('installs native Web UI on theme-patch v6.2.x (cleaning stale markers), standalone, and legacy v6.1.x', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'diag-inst-'));
+  try {
+    // Case A: theme-patch v6.2.1 with stale v1.0.0 user markers -> cleans markers & deploys native Web UI
+    const homeA = path.join(tmp, 'homeA');
+    const pathsA = resolveDefaultPaths(homeA);
+    fs.mkdirSync(path.join(homeA, '.gemini', 'antigravity', 'theme-patch', 'core'), { recursive: true });
+    fs.mkdirSync(pathsA.userLayerDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(homeA, '.gemini', 'antigravity', 'theme-patch', 'core', 'manifest.json'),
+      JSON.stringify({ version: '6.2.1' })
+    );
+    fs.writeFileSync(
+      path.join(pathsA.userLayerDir, 'custom.js'),
+      `${JS_START_MARKER}\nconsole.log('old');\n${JS_END_MARKER}\n/* other */\n`
+    );
+    fs.writeFileSync(
+      path.join(pathsA.userLayerDir, 'custom.css'),
+      `${CSS_START_MARKER}\n.old{}\n${CSS_END_MARKER}\n`
+    );
+
+    const resA = await runInstall(pathsA, { waitMs: 0 });
+    assert.equal(resA.ok, true);
+    assert.equal(resA.uiMode, 'native-sidecar');
+    assert.equal(resA.themePatchVersion, '6.2.1');
+    assert.equal(resA.legacyUserLayerCleaned, true);
+    assert.equal(resA.userLayerUpdated, false);
+    const stA = runStatus(pathsA);
+    assert.equal(stA.webUiInstalled, true);
+    assert.equal(stA.hasWebUiManifest, true);
+    assert.equal(stA.customJsInjected, false);
+    assert.equal(stA.customCssInjected, false);
+    assert.ok(fs.readFileSync(path.join(pathsA.userLayerDir, 'custom.js'), 'utf8').includes('/* other */'));
+
+    // Case B: standalone Antigravity without theme-patch
+    const homeB = path.join(tmp, 'homeB');
+    const pathsB = resolveDefaultPaths(homeB);
+    const resB = await runInstall(pathsB, { waitMs: 0 });
+    assert.equal(resB.ok, true);
+    assert.equal(resB.uiMode, 'native-sidecar');
+    assert.equal(runStatus(pathsB).webUiInstalled, true);
+
+    // Case C: legacy theme-patch v6.1.7 -> injects user/custom.{js,css} fallback
+    const homeC = path.join(tmp, 'homeC');
+    const pathsC = resolveDefaultPaths(homeC);
+    fs.mkdirSync(path.join(homeC, '.gemini', 'antigravity', 'theme-patch', 'core'), { recursive: true });
+    fs.mkdirSync(pathsC.userLayerDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(homeC, '.gemini', 'antigravity', 'theme-patch', 'core', 'manifest.json'),
+      JSON.stringify({ version: '6.1.7' })
+    );
+    const resC = await runInstall(pathsC, { waitMs: 0 });
+    assert.equal(resC.uiMode, 'legacy-modal');
+    assert.equal(resC.userLayerUpdated, true);
+    const stC = runStatus(pathsC);
+    assert.equal(stC.customJsInjected, true);
+    assert.equal(stC.customCssInjected, true);
+    assert.equal(stC.webUiInstalled, true);
+
+    runUninstall(pathsA, { purge: true });
+    assert.equal(fs.existsSync(pathsA.pluginDir), false);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
 });

@@ -3,6 +3,9 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 
+const libBase = fs.existsSync(new URL('./lib/quota.mjs', import.meta.url)) ? './lib' : '../lib';
+const { buildHostQuotaExpression } = await import(`${libBase}/quota.mjs`);
+
 const ALLOWED_ORIGINS = ['http://127.0.0.1', 'http://localhost', 'https://', 'file://', 'vscode-file://'];
 
 const HOST_PROBE_EXPRESSION = `(function(){
@@ -218,14 +221,7 @@ export class CdpDiagBridge {
       const ws = new WebSocket(wsUrl);
       let nextCmdId = 1;
       const pending = new Map();
-      const session = {
-        id: target.id,
-        ws,
-        hostConfirmed: false
-      };
-      this.sessions.set(target.id, session);
-
-      const send = (method, params = {}) =>
+      const send = (method, params = {}, timeoutMs = 5000) =>
         new Promise((res) => {
           if (ws.readyState !== WebSocket.OPEN) {
             res(null);
@@ -235,7 +231,7 @@ export class CdpDiagBridge {
           const timer = setTimeout(() => {
             pending.delete(id);
             res(null);
-          }, 5000);
+          }, timeoutMs);
           pending.set(id, (msg) => {
             clearTimeout(timer);
             res(msg);
@@ -248,6 +244,13 @@ export class CdpDiagBridge {
             res(null);
           }
         });
+      const session = {
+        id: target.id,
+        ws,
+        hostConfirmed: false,
+        send
+      };
+      this.sessions.set(target.id, session);
 
       const detachNonHost = (backoffMs = 15000) => {
         this.skippedTargets.set(target.id, Date.now() + backoffMs);
@@ -354,5 +357,86 @@ export class CdpDiagBridge {
         finish(false);
       });
     });
+  }
+
+  getFirstHostSession() {
+    for (const s of this.sessions.values()) {
+      if (s.hostConfirmed && s.ws?.readyState === WebSocket.OPEN && typeof s.send === 'function') {
+        return s;
+      }
+    }
+    return null;
+  }
+
+  async fetchHostQuota({ force = false, timeoutMs = 8000 } = {}) {
+    let session = this.getFirstHostSession();
+    if (!session) {
+      await this.pollOnce();
+      session = this.getFirstHostSession();
+    }
+    if (!session) {
+      return { ok: false, reason: 'no_cdp_target' };
+    }
+    try {
+      const resp = await session.send(
+        'Runtime.evaluate',
+        {
+          expression: buildHostQuotaExpression(Boolean(force)),
+          awaitPromise: true,
+          returnByValue: true
+        },
+        timeoutMs
+      );
+      if (!resp) {
+        return { ok: false, reason: 'eval_timeout' };
+      }
+      if (resp.result?.exceptionDetails) {
+        return {
+          ok: false,
+          reason: 'eval_exception',
+          error:
+            resp.result.exceptionDetails.exception?.description ||
+            resp.result.exceptionDetails.text ||
+            'Runtime.evaluate exception'
+        };
+      }
+      const val = resp.result?.result?.value;
+      if (!val || typeof val !== 'object') {
+        return { ok: false, reason: 'eval_empty' };
+      }
+      return val;
+    } catch (err) {
+      return { ok: false, reason: 'eval_error', error: err?.message || String(err) };
+    }
+  }
+
+  async fetchHostTheme({ timeoutMs = 2000 } = {}) {
+    const session = this.getFirstHostSession();
+    if (!session) return null;
+    try {
+      const resp = await session.send(
+        'Runtime.evaluate',
+        {
+          expression: `(() => {
+            try {
+              const cs = getComputedStyle(document.body || document.documentElement);
+              const keys = ['--background','--foreground','--card','--card-border','--border','--muted','--muted-foreground','--secondary','--primary','--primary-foreground','--error','--font-sans'];
+              const vars = {};
+              for (const k of keys) {
+                const v = cs.getPropertyValue(k).trim();
+                if (v) vars[k] = v;
+              }
+              const isDark = document.body?.classList?.contains('dark') || document.body?.classList?.contains('dark-theme') || false;
+              return { isDark, vars };
+            } catch { return null; }
+          })()`,
+          returnByValue: true
+        },
+        timeoutMs
+      );
+      return resp?.result?.result?.value || null;
+    } catch {
+      return null;
+    }
   }
 }

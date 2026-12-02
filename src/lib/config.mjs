@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 
 export const DEFAULT_DIAG_CONFIG = {
@@ -86,4 +87,24 @@ export function saveDiagConfig(dataDir, patch = {}) {
   const cfgPath = path.join(dataDir, 'diag-config.json');
   atomicWriteJson(cfgPath, merged);
   return merged;
+}
+
+export function readHostUiLang(themePatchConfigPath) {
+  const target =
+    themePatchConfigPath || path.join(os.homedir(), '.gemini', 'antigravity', 'theme-patch', 'user', 'config.json');
+  try {
+    if (fs.existsSync(target)) {
+      const cfg = JSON.parse(fs.readFileSync(target, 'utf8'));
+      if (cfg?.modules?.i18n === false) return 'en';
+      const loc = String(cfg?.installedLocale || '').trim().toLowerCase();
+      if (loc === 'none' || loc === 'en' || loc.startsWith('en-')) return 'en';
+      if (loc.startsWith('zh')) return 'zh-CN';
+    }
+  } catch {}
+  try {
+    const sysLoc = String(Intl.DateTimeFormat().resolvedOptions().locale || '').toLowerCase();
+    return sysLoc.startsWith('zh') ? 'zh-CN' : 'en';
+  } catch {
+    return 'zh-CN';
+  }
 }

@@ -1,14 +1,23 @@
 # Chuanban Antigravity Quota & Request Diagnostics (`chuanban-diag`)
 
-[![Version](https://img.shields.io/badge/version-1.0.0-3D6470.svg)](https://github.com/shixiaogaoya/chuanban-antigravity-diag)
-[![Theme Patch](https://img.shields.io/badge/theme--patch-%3E%3D6.0.0-3F6E7A.svg)](https://github.com/Anarcadia/chuanban-antigravity-theme-patch)
+[![Version](https://img.shields.io/badge/version-2.0.0-3D6470.svg)](https://github.com/shixiaogaoya/chuanban-antigravity-diag)
+[![Antigravity](https://img.shields.io/badge/Antigravity-%3E%3D2.37.0%20Sidecar%20UI-2F855A.svg)](https://github.com/shixiaogaoya/chuanban-antigravity-diag)
+[![Theme Patch](https://img.shields.io/badge/theme--patch-%3E%3D6.2.0%20%7C%206.0--6.1.x-3F6E7A.svg)](https://github.com/Anarcadia/chuanban-antigravity-theme-patch)
 [![Node](https://img.shields.io/badge/node-%3E%3D22.13-339933.svg)](https://nodejs.org/)
 [![Dependencies](https://img.shields.io/badge/dependencies-0-4E9E60.svg)](package.json)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-面向 [`chuanban-antigravity-theme-patch`](https://github.com/Anarcadia/chuanban-antigravity-theme-patch)（`>= 6.0.0`）的只读**配额预测与请求诊断**伴生扩展——零修改船板 `core/`，零外部 npm 依赖，自动适配全部主题配色与 `[ EN | 中文 ]` 双语切换。
+面向 **Antigravity `2.37.0+`** 与 **[`chuanban-antigravity-theme-patch`](https://github.com/Anarcadia/chuanban-antigravity-theme-patch)** 的本地只读**配额预测与请求诊断**扩展——基于官方 `sidecar_sdk` 提供原生左侧边栏全宽视图与右侧辅助分屏双入口，自动继承宿主全部主题配色与 `[ EN | 中文 ]` 双语切换（同时保留 `theme-patch 6.0–6.1.x` 旧弹窗自动回退，也支持不装主题补丁独立运行）。
 
-![额度与请求诊断全貌（夜间书卷主题 · 人民币视图）](assets/preview-diag-dark.png)
+![额度与请求诊断全貌（深色主题 · 人民币视图）](assets/preview-diag-dark.png)
+
+---
+
+## v2.0.0 架构适配说明
+
+- **原生 UI Sidecar 双入口（适配 Antigravity `2.37.0` + `theme-patch >= v6.2.0`）**：升级为标准 `sidecar_sdk` 原生 Web UI 插件，提供左侧扩展栏全宽看板（`/global`）与对话右侧辅助分屏（`/pane`）双入口；界面直接映射宿主注入的 `--background` / `--card` / `--primary` 主题变量，不依赖易变的设置弹窗 DOM，并自动清理 `v1.0.0` 遗留在 `user/custom.{js,css}` 中的过时标记块。
+- **独立与旧版自动兼容**：安装器会检测本机 `theme-patch/core/manifest.json` 版本——`>= 6.2.0` 或未安装 `theme-patch` 时启用原生 Sidecar UI；`< 6.2.0` 时自动保持旧版设置弹窗内嵌模式。
+- **人民币汇率作用域边界**：在 `v6.2.0+` 上由于船板官方 `Token 统计` 已迁入独立跨源 `plugin://` 沙盒，顶栏 `[ $ USD | ¥ CNY ]` 仅对本诊断插件面板内的金额生效（不再跨源改写船板概览面板）。
 
 ---
 
@@ -16,46 +25,46 @@
 
 | 日常痛点 | 本插件提供的能力 | 界面与实现位置 |
 | :--- | :--- | :--- |
-| **额度盲盒，不知道还够用多久** | 只读读取各模型池 `5h / 周限额` 余量，结合剩余时间参考线给出直白耗尽提示，并按本周消耗占比推算「本周已用 / 预计剩余 / 预计总额」 | 顶部「实时模型池额度」双池卡片 |
+| **额度盲盒，不知道还够用多久** | Sidecar 通过本地 CDP 只读调用宿主 `cloudCodeService` 获取各模型池 `5h / 周限额` 余量，结合剩余时间参考线给出直白耗尽提示，并按本周消耗占比推算「本周已用 / 预计剩余 / 预计总额」 | 顶部「实时模型池额度」双池卡片 |
 | **周额度归零后 5h 还在误导计时** | 周限额达 `0%` 时自动置空周进度条，并联动停算同池 `5h` 预测（提示等待周重置恢复） | 同池 `Claude & GPT` 卡片联动逻辑 |
 | **上下文掉缓存多花钱却难定位** | 仅在同会话同模型、短间隔（≤ `300s`）、较大上下文（≥ `16K`）且非压缩场景下，命中率 `< 50%` 或骤降 `≥ 30%` 才标红并估算额外损耗 | KPI 筛选卡 + 请求明细红标行 |
-| **压缩调用与多端会话统计缺失** | 合并桌面端、`agy` CLI 与运行态 WSL2 会话库（绝不冷唤醒休眠发行版），补齐 `step_type = 23` 上下文压缩计价，按 `reqId` 折叠分支重复调用 | 下方三端汇总 KPI 与请求明细表 |
-| **美元计价不直观、汇率换算麻烦** | 后台 Sidecar 每 `24h` 自动拉取免 Key 公开汇率（三源回退 + 磁盘缓存 + 手动锁定），**同步转换本诊断页与船板原生「概览统计」全盘金额** | 顶栏 `[ $ USD \| ¥ CNY ]` + `1$ ≈ ¥x.xx` 胶囊 |
-| **担心主界面变臃肿** | **主界面零常驻**：全部入口收纳至「系统设置 → Token 统计」顶栏；默认先打开概览页，支持按需勾选「记住上次打开的页面」 | 「设置抽屉」底部复选开关 |
+| **压缩调用与多端会话统计缺失** | 合并桌面端、`agy` CLI 与运行态 WSL2 会话库（绝不冷唤醒休眠发行版），补齐 `step_type = 23` 上下文压缩计价，支持 `/btw`（`trajectory_type = 22`）去重与父会话归属折叠 | 下方三端汇总 KPI 与请求明细表 |
+| **美元计价不直观、汇率换算麻烦** | 后台 Sidecar 每 `24h` 自动拉取免 Key 公开汇率（三源回退 + 磁盘缓存 + 手动锁定），支持一键切换美元与人民币实时换算 | 顶栏 `[ $ USD \| ¥ CNY ]` + `1$ ≈ ¥x.xx` 胶囊 |
+| **右侧栏窄空间与全屏宽屏都要好用** | 原生响应式布局：右侧辅助分屏自动折叠为单列配额与 `2×2` KPI；左侧扩展栏全宽打开时展示双列配额、`4` 列 KPI 与全宽表格 | `/pane`（右栏）与 `/global`（全宽）双视图 |
 
 ---
 
 ## 界面实机演示
 
-### 1. 额度与请求诊断全貌（夜间书卷主题 · `¥ CNY` 视图）
+### 1. 左侧扩展栏全宽看板（深色主题 · `¥ CNY` 视图）
 
-![额度与请求诊断全貌（夜间书卷主题 · 人民币视图）](assets/preview-diag-dark.png)
+![额度与请求诊断全貌（深色主题 · 人民币视图）](assets/preview-diag-dark.png)
 
-- **模型池配额与预算拆解**：上方并排展示 `Gemini` 与 `Claude & GPT` 池，内置时间参考竖线与「额度充裕 / 近期消耗较快 / 暂不可用 / 已用完」清晰结论；周限额耗尽时进度条自动置空，`5h` 窗口同步标记暂不可用。
+- **模型池配额与预算拆解**：并排展示 `Gemini` 与 `Claude & GPT` 池，内置时间参考竖线与「额度充裕 / 近期消耗较快 / 暂不可用 / 已用完」清晰结论；周限额耗尽时进度条自动置空，`5h` 窗口同步标记暂不可用。
 - **一键联动筛选**：KPI 卡片可按「全部调用 / 上下文压缩 / 掉缓存」直接点击筛选；时间分段默认聚焦近 `1h`，支持 `[ 1h | 今天 | 7天 | 30天 | 全部 ]` 秒切。
 - **零截断请求明细**：清晰区分 `桌面 / CLI / WSL2` 来源标签与 `掉缓存 / 压缩 / 压缩重建` 状态徽章，异常掉缓存行直接给出前后命中率变化与多花金额，支持 `20 / 50 / 100 / 200` 每页条数及页码直跳。
 
-### 2. 浅色莫兰迪主题、阈值设置抽屉与周期联动筛选
+### 2. 浅色主题与阈值 / 汇率设置抽屉
 
-![浅色莫兰迪主题与阈值设置抽屉](assets/preview-diag-light-settings.png)
+![浅色主题与阈值设置抽屉](assets/preview-diag-light-settings.png)
 
-- **完整继承船板五套主题**：浅色莫兰迪、夜间书卷等预设无缝跟随，无需单独配主题。
-- **可调阈值与汇率设置抽屉**：点击右上角 `⚙ 阈值与汇率` 或汇率胶囊展开设置，支持手动锁定汇率 / 立即更新汇率、微调掉缓存判定四项阈值、折叠分支重复调用，以及控制是否「记住上次打开的页面」。
+- **完整继承宿主主题变量**：无论是船板 8 套预设还是 Antigravity 原版配色，打开面板即刻跟随 `--background` / `--card` / `--primary` 与深浅亮度自动切换。
+- **可调阈值与汇率设置抽屉**：点击右上角 `⚙ 阈值与汇率` 或汇率胶囊展开设置，支持手动锁定汇率 / 立即更新汇率、微调掉缓存判定四项阈值以及切换「折叠分支重复调用」。
 - **配额周期行点击筛选**：点击任意 `5h` 或 `周限额` 进度条，即可将该周期起止时间固定为过滤条件（支持与上方 KPI 状态叠加筛选）。
 
-### 3. 主界面零常驻：原生「概览统计」无损人民币联动
+### 3. 对话右侧辅助分屏窄栏自适应（`/pane`）
 
-![概览统计无损人民币联动](assets/preview-overview-cny.png)
+![对话右侧辅助分屏窄栏布局](assets/preview-diag-pane.png)
 
-- **零侵入适配船板原生面板**：在概览统计页切换右上角 `[ $ USD | ¥ CNY ]` 后，Sidecar 实时汇率会无损重绘 KPI 卡片、等效节省胶囊以及模型/场景明细中的所有美元金额（悬停单价仍保留 `$` 原单位，切回 `$ USD` 即刻还原）。
+- **边聊边看零挤压**：在对话右侧栏开启「额度与诊断」时自动切换为单列配额卡与 `2×2` KPI，时间线与徽章均不换行错位，下方明细表支持横向平滑滚动查看全列。
 
 ---
 
 ## 前置条件
 
-1. 已部署 **[`chuanban-antigravity-theme-patch >= 6.0.0`](https://github.com/Anarcadia/chuanban-antigravity-theme-patch)**，且 `~/.gemini/antigravity/theme-patch/user/config.json` 中 `enabled`、`modules.customCss`、`modules.customJs` 未被设为 `false`。
-2. 已开启客户端调试端口（`DevToolsActivePort` 就绪；若刚安装船板补丁，请先在客户端空闲时执行 `relaunch` 或重启一次客户端）。
-3. 本机已安装 **Node.js `>= 22.13.0`**（依赖内置 `node:sqlite` 与原生 WebSocket / `fetch`，零第三方 npm 依赖）。
+1. **Antigravity 客户端**：推荐 **`>= 2.37.0`**（若配合 **[`chuanban-antigravity-theme-patch`](https://github.com/Anarcadia/chuanban-antigravity-theme-patch)** 使用，`>= 6.2.0` 自动启用原生 Sidecar 双入口，`< 6.2.0` 自动回退旧版弹窗模式）。
+2. **调试端口（可选，用于实时配额）**：`DevToolsActivePort` 就绪时可读取实时模型池 `5h / 周限额` 进度条；即使未开启 CDP 端口，本地 SQLite 请求诊断、压缩计价与掉缓存分析仍全部正常使用。
+3. **Node.js `>= 22.13.0`**：依赖内置 `node:sqlite` 与原生 WebSocket / `fetch`，零第三方 npm 依赖。
 
 ---
 
@@ -63,7 +72,7 @@
 
 ### 方式一：交给 AI Agent 一键部署 / 更新
 
-> 请帮我克隆 `https://github.com/shixiaogaoya/chuanban-antigravity-diag.git` 至临时目录，确认本机已安装 `chuanban-antigravity-theme-patch >= 6.0.0` 与 `Node.js >= 22.13.0` 后，执行 `node install.mjs install --json`（如在 WSL 中操作 Windows 宿主，请附加 `--target-dir "/mnt/c/Users/<Windows用户名>/.gemini/antigravity/theme-patch/user"`）。安装完成后运行 `node install.mjs status --json`；若客户端未触发热拉起或 `connectedTargets` 为 `0`，提示我空闲时重启一次 Antigravity 即可。
+> 请帮我克隆 `https://github.com/shixiaogaoya/chuanban-antigravity-diag.git` 至临时目录，确认本机已安装 `Node.js >= 22.13.0` 后，执行 `node install.mjs install --json`（如在 WSL 中操作 Windows 宿主，请附加 `--target-dir "/mnt/c/Users/<Windows用户名>/.gemini/antigravity/theme-patch/user"` 或 `--home "/mnt/c/Users/<Windows用户名>"`）。安装完成后运行 `node install.mjs status --json`；如果原本已打开旧版本插件，空闲时重启一次 Antigravity 即可在左侧扩展栏与右侧分屏看到「额度与诊断」新入口。
 
 ### 方式二：手动命令行操作
 
@@ -71,22 +80,22 @@
 git clone https://github.com/shixiaogaoya/chuanban-antigravity-diag.git
 Set-Location chuanban-antigravity-diag
 
-# 安装 / 更新（幂等更新 user/custom.{js,css} 标记块、~/.gemini/config/config.json 与原生 plugins/chuanban-diag/）
+# 安装 / 更新（自动适配 theme-patch >=6.2.0 原生 Sidecar UI、独立安装或 <6.2.0 回退）
 node install.mjs install --json
 
-# 查看当前插件与 Sidecar 运行状态
+# 查看当前插件、Web UI 与 Sidecar 运行状态
 node install.mjs status --json
 
-# 无损卸载（仅剥离本插件标记块与插件注册，保留其余 user/* 自定义代码）
+# 无损卸载（移除插件目录与配置，同时清理遗留标记块）
 node install.mjs uninstall --json
 
-# 彻底卸载（同时清除本地缓存索引、阈值配置与汇率缓存）
+# 彻底卸载（同时清除本地缓存索引、阈值配置、配额缓存与汇率缓存）
 node install.mjs uninstall --purge --json
 ```
 
 #### WSL 跨端指向 Windows 宿主
 
-在 WSL2 终端执行时，可通过 `--target-dir`（或显式 `--home`）指向 Windows 宿主目录：
+在 WSL2 终端执行时，可通过 `--home`（纯原生模式）或 `--target-dir` 指向 Windows 宿主目录：
 
 ```bash
 node install.mjs install --json --target-dir "/mnt/c/Users/<Windows用户名>/.gemini/antigravity/theme-patch/user"
@@ -96,7 +105,7 @@ node install.mjs install --json --target-dir "/mnt/c/Users/<Windows用户名>/.g
 
 ## 与船板主补丁的协同边界 & 平台说明
 
-- **完全隔离、互不覆盖**：安装器通过 `/* __AG_PLUGIN_DIAG_START__ */` 标记块写入船板 `user/custom.{js,css}`，并将原生插件与 Sidecar 安装至 `~/.gemini/config/plugins/chuanban-diag/`；不修改船板 `core/`，日常升级船板主补丁不会丢失本插件，卸载本插件也不会影响原有主题设置或其它社区扩展（如 `ghang-antigravity-local-ui`、`antigravity-sidebar-enhance`）。
+- **零侵入底座**：部署路径为 `~/.gemini/config/plugins/chuanban-diag/`，配置仅维护 `~/.gemini/config/config.json` 中自身键位；**不修改**船板 `core/` 与系统 `settings.json`，也不与官方内置的 `chuanban-token-analytics` / `chuanban-antigravity-themes` 冲突。
 - **macOS `node` 路径说明**：原生插件 `plugin/sidecars/diag_server/sidecar.json` 通过 `"command": "node"` 启动后台 Sidecar。若在 macOS 通过 Finder 图标启动 Antigravity 且 `node` 仅存在于 `nvm` / `fnm` / Homebrew 非默认 `PATH` 下，请确保系统 GUI `PATH` 可见 `node`（或做软链至 `/usr/local/bin/node`）。
 - **Windows WSL2 零冷唤醒保证**：仅当本机存在 Antigravity `wsl_state.json` 或显式设置环境变量 `ANTIGRAVITY_WSL_DISTRO` 时，才探测**已在运行中**的 WSL2 发行版并读取其中的 `.gemini/antigravity` / `antigravity-cli` 会话库，绝不唤醒已停止的发行版。
 
@@ -111,36 +120,44 @@ npm test
 # 离线实库只读冒烟扫描
 node --disable-warning=ExperimentalWarning src/sidecar/server.mjs --smoke-scan
 
-# CDP 桥接与本地扫描联合自检
+# CDP 桥接、宿主配额读取与本地扫描联合自检
 node --disable-warning=ExperimentalWarning src/sidecar/server.mjs --self-test
+
+# 启动本地独立 UI 调试服务器（默认监听随机本地端口）
+node --disable-warning=ExperimentalWarning src/sidecar/server.mjs --standalone --port 4310
 ```
 
 目录结构：
 
 ```text
 chuanban-antigravity-diag/
-├── assets/                            # README 实机演示截图
-├── install.mjs                        # 幂等安装 / 状态检查 / 无损卸载 CLI
+├── assets/                            # README 2x 演示截图
+├── install.mjs                        # 幂等安装 / 版本适配 / 状态检查 / 无损卸载 CLI
 ├── package.json
 ├── plugin/
+│   ├── assets/logo.svg                # 插件侧边栏与标签页图标
 │   ├── plugin.json                    # Antigravity 原生插件清单
 │   └── sidecars/diag_server/
-│       └── sidecar.json               # Sidecar 启动定义
+│       ├── package.json
+│       └── sidecar.json               # Sidecar 启动定义（含 /pane 与 /global UI 入口）
 ├── src/
 │   ├── lib/
-│   │   ├── config.mjs                 # 默认配置与诊断阈值校验
+│   │   ├── config.mjs                 # 默认配置、阈值校验与宿主语言读取
 │   │   ├── diagnostics.mjs            # 快照索引编译、掉缓存/压缩诊断与多维查询
 │   │   ├── fx.mjs                     # 24h 免 Key 汇率缓存与三源回退
 │   │   ├── parser.mjs                 # 增量 SQLite / Protobuf 解析与磁盘索引缓存
 │   │   ├── pricing.mjs                # 模型池归类、单价映射与自定义 tokenPricing 支持
 │   │   ├── proto.mjs                  # 无 Schema Protobuf Wire 解码器
+│   │   ├── quota.mjs                  # 宿主 Fiber 配额读取表达式、归一化与磁盘缓存
 │   │   └── sources.mjs                # 桌面端 / CLI / 运行态 WSL2 源发现与只读读取
 │   ├── sidecar/
-│   │   ├── cdp-bridge.mjs             # DevToolsActivePort 宿主识别与 RPC 桥接
-│   │   └── server.mjs                 # 后台常驻 Sidecar 与并发请求合并锁
+│   │   ├── cdp-bridge.mjs             # DevToolsActivePort 宿主识别、配额读取与 RPC 桥接
+│   │   └── server.mjs                 # sidecar_sdk Web UI + standalone + 热重载文件监听
 │   └── ui/
-│       ├── diag-ui.css                # 全胶囊与诊断面板样式（继承 --ag-ta-*）
-│       └── diag-ui.js                 # 前端挂载、React Fiber 配额读取与币种切换
+│       ├── diag-logic.js              # 配额耗尽预测与纯格式化共享逻辑
+│       ├── sidecar/                   # Antigravity 原生 Sidecar Web UI（html / css / js）
+│       ├── diag-ui.css                # 兼容旧版 (<6.2.0) 弹窗样式
+│       └── diag-ui.js                 # 兼容旧版 (<6.2.0) 弹窗前端（v6.2.0+ 自动退出）
 └── tests/                             # Node 内置 test runner 单测集
 ```
 
