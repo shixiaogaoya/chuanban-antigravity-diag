@@ -1,0 +1,79 @@
+name: Release Plugin
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag matching vX.Y.Z'
+        required: true
+        type: string
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 30
+          fetch-tags: true
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Run test suite
+        run: npm test
+
+      - name: Validate version & build release artifacts
+        id: meta
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          TAG="${INPUT_TAG:-${GITHUB_REF_NAME}}"
+          CLEAN_VER="${TAG#v}"
+          PKG_VER="$(node -e "process.stdout.write(require('./package.json').version)")"
+          MOD_VER="$(node --input-type=module -e "import { VERSION } from './src/lib/version.mjs'; process.stdout.write(VERSION);")"
+          PLUG_VER="$(node -e "process.stdout.write(require('./plugin/plugin.json').version)")"
+          if [ "$CLEAN_VER" != "$PKG_VER" ] || [ "$CLEAN_VER" != "$MOD_VER" ] || [ "$CLEAN_VER" != "$PLUG_VER" ]; then
+            echo "Version mismatch: tag=$TAG, package=$PKG_VER, version.mjs=$MOD_VER, plugin=$PLUG_VER" >&2
+            exit 1
+          fi
+          mkdir -p dist-release
+          PREV_TAG="$(git tag --sort=-v:refname | grep -Fxv "$TAG" | head -n 1 || true)"
+          if [ -n "$PREV_TAG" ]; then
+            git log "${PREV_TAG}..HEAD" --pretty=format:"- %s" > dist-release/notes.txt
+          else
+            git log -n 8 --pretty=format:"- %s" > dist-release/notes.txt
+          fi
+          node scripts/build-release.mjs --out-dir dist-release --notes-file dist-release/notes.txt
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="${{ steps.meta.outputs.tag }}"
+          FILES=(
+            "dist-release/chuanban-diag-${TAG}.tar.gz"
+            "dist-release/chuanban-diag-${TAG}.tar.gz.sha256"
+            "dist-release/latest.json"
+          )
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "${FILES[@]}" --clobber
+          else
+            gh release create "$TAG" "${FILES[@]}" \
+              --title "Chuanban Quota & Diagnostics ${TAG}" \
+              --notes-file dist-release/notes.txt
+          fi

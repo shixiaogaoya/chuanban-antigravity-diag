@@ -12,17 +12,20 @@ const [
   { getFxRate },
   { collectAllConversations, flushDiskCacheSync },
   { loadChuanbanTokenPricing },
-  { QUOTA_TTL_MS, hasExpiredQuotaBucket, loadCachedQuota, normalizeQuotaGroups, saveCachedQuota }
+  { QUOTA_TTL_MS, hasExpiredQuotaBucket, loadCachedQuota, normalizeQuotaGroups, saveCachedQuota },
+  { checkForUpdate, performUpgrade, readUpdateStatus, resolveProxyUrl },
+  { VERSION }
 ] = await Promise.all([
   import(`${libBase}/config.mjs`),
   import(`${libBase}/diagnostics.mjs`),
   import(`${libBase}/fx.mjs`),
   import(`${libBase}/parser.mjs`),
   import(`${libBase}/pricing.mjs`),
-  import(`${libBase}/quota.mjs`)
+  import(`${libBase}/quota.mjs`),
+  import(`${libBase}/updater.mjs`),
+  import(`${libBase}/version.mjs`)
 ]);
 
-const VERSION = '2.0.0';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_DATA_DIR = path.join(
   os.homedir(),
@@ -101,6 +104,9 @@ let inflightDatasetPromise = null;
 let quotaCache = loadCachedQuota(dataDir);
 let quotaFetchedAtMs = quotaCache?.updatedAtSec ? quotaCache.updatedAtSec * 1000 : 0;
 let inflightQuotaPromise = null;
+let updateCheckInFlight = false;
+let updateUpgradeInFlight = false;
+let scheduleGracefulRestartFn = null;
 
 async function getDataset(force = false) {
   const now = Date.now();
@@ -269,6 +275,13 @@ async function buildHealthPayload(bridgeInstance = null) {
     lastServedThemeKey = themeKey;
     serverThemeSeq += 1;
   }
+  const updSt = readUpdateStatus({
+    dataDir,
+    currentVersion: VERSION,
+    config,
+    checking: updateCheckInFlight,
+    upgrading: updateUpgradeInFlight
+  });
   return {
     ok: true,
     version: VERSION,
@@ -278,6 +291,11 @@ async function buildHealthPayload(bridgeInstance = null) {
     hasWebUi: hasSidecarSdkEnv || isStandalone,
     hostTheme: effectiveTheme,
     themeSeq: serverThemeSeq || 1,
+    updateSummary: {
+      updateAvailable: Boolean(updSt.updateAvailable),
+      latestVersion: String(updSt.latestVersion || ''),
+      upgrading: Boolean(updSt.upgrading)
+    },
     dataDir,
     config
   };
@@ -288,6 +306,103 @@ async function handleRpc(method, params = {}, bridgeInstance = null) {
 
   if (method === 'ping' || method === 'health') {
     return buildHealthPayload(bridgeInstance);
+  }
+
+  if (method === 'getUpdateStatus') {
+    if (mockFixture?.update) {
+      return { ok: true, currentVersion: VERSION, ...mockFixture.update, autoUpdate: Boolean(config.autoUpdate) };
+    }
+    return {
+      ok: true,
+      ...readUpdateStatus({
+        dataDir,
+        currentVersion: VERSION,
+        config,
+        checking: updateCheckInFlight,
+        upgrading: updateUpgradeInFlight
+      })
+    };
+  }
+
+  if (method === 'checkUpdate') {
+    if (mockFixture?.update) {
+      return { ok: true, currentVersion: VERSION, ...mockFixture.update, autoUpdate: Boolean(config.autoUpdate) };
+    }
+    if (updateCheckInFlight) {
+      return {
+        ok: true,
+        ...readUpdateStatus({
+          dataDir,
+          currentVersion: VERSION,
+          config,
+          checking: true,
+          upgrading: updateUpgradeInFlight
+        })
+      };
+    }
+    updateCheckInFlight = true;
+    void bridgeInstance?.broadcastUpdateStatus({
+      ...readUpdateStatus({
+        dataDir,
+        currentVersion: VERSION,
+        config,
+        checking: true,
+        upgrading: updateUpgradeInFlight
+      })
+    });
+    try {
+      const res = await checkForUpdate({ dataDir, currentVersion: VERSION, config, force: true });
+      void bridgeInstance?.broadcastUpdateStatus(res);
+      return res;
+    } finally {
+      updateCheckInFlight = false;
+    }
+  }
+
+  if (method === 'performUpgrade') {
+    if (mockFixture?.updateUpgrade) {
+      return mockFixture.updateUpgrade;
+    }
+    if (updateUpgradeInFlight) {
+      return { ok: false, upgraded: false, reason: 'already_upgrading' };
+    }
+    updateUpgradeInFlight = true;
+    void bridgeInstance?.broadcastUpdateStatus({
+      ...readUpdateStatus({
+        dataDir,
+        currentVersion: VERSION,
+        config,
+        checking: false,
+        upgrading: true
+      })
+    });
+    try {
+      const res = await performUpgrade({
+        dataDir,
+        currentVersion: VERSION,
+        config,
+        inProcessSidecar: hasSidecarSdkEnv
+      });
+      const pushStatus =
+        res?.status ||
+        readUpdateStatus({
+          dataDir,
+          currentVersion: res?.toVersion || VERSION,
+          config,
+          checking: false,
+          upgrading: false
+        });
+      void bridgeInstance?.broadcastUpdateStatus({
+        ...pushStatus,
+        ...(res && !res.ok && res.error ? { error: res.error } : {})
+      });
+      if (res?.ok && res?.upgraded && hasSidecarSdkEnv && typeof scheduleGracefulRestartFn === 'function') {
+        scheduleGracefulRestartFn();
+      }
+      return res;
+    } finally {
+      updateUpgradeInFlight = false;
+    }
   }
 
   if (method === 'getTheme') {
@@ -559,6 +674,21 @@ if (isStandalone) {
         res.end(JSON.stringify(await handleRpc('health', params)));
         return;
       }
+      if (pathname === '/api/update' && (req.method === 'GET' || req.method === 'POST')) {
+        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify(await handleRpc('getUpdateStatus', params)));
+        return;
+      }
+      if (pathname === '/api/update/check' && req.method === 'POST') {
+        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify(await handleRpc('checkUpdate', params)));
+        return;
+      }
+      if (pathname === '/api/update/upgrade' && req.method === 'POST') {
+        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify(await handleRpc('performUpgrade', params)));
+        return;
+      }
       if (pathname === '/api/theme' && (req.method === 'GET' || req.method === 'POST')) {
         res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
         res.end(JSON.stringify(await handleRpc('getTheme', params)));
@@ -631,6 +761,10 @@ if (isStandalone) {
     }
 
     sidecarApp.api('/api/health', () => handleRpc('health', {}, bridge), 'GET');
+    sidecarApp.api('/api/update', () => handleRpc('getUpdateStatus', {}, bridge), 'GET');
+    sidecarApp.api('/api/update', () => handleRpc('getUpdateStatus', {}, bridge), 'POST');
+    sidecarApp.api('/api/update/check', (data) => handleRpc('checkUpdate', data || {}, bridge), 'POST');
+    sidecarApp.api('/api/update/upgrade', (data) => handleRpc('performUpgrade', data || {}, bridge), 'POST');
     sidecarApp.api('/api/theme', (data) => handleRpc('getTheme', data || {}, bridge), 'GET');
     sidecarApp.api('/api/theme', (data) => handleRpc('getTheme', data || {}, bridge), 'POST');
     sidecarApp.api('/api/fx', () => handleRpc('getFx', {}, bridge), 'GET');
@@ -663,8 +797,9 @@ if (isStandalone) {
   const hbTimer = setInterval(writeHeartbeat, 5000);
   if (typeof hbTimer.unref === 'function') hbTimer.unref();
 
-  // Warm up FX + dataset shortly after boot without contending with startup
+  // Warm up FX + dataset + proxy cache shortly after boot without contending with startup
   setTimeout(() => {
+    void resolveProxyUrl().catch(() => {});
     void handleRpc('getFx', {}, bridge).catch(() => {});
     void getDataset(false).catch(() => {});
   }, 5000).unref?.();
@@ -681,7 +816,9 @@ if (isStandalone) {
       'pricing.mjs',
       'proto.mjs',
       'quota.mjs',
-      'sources.mjs'
+      'sources.mjs',
+      'updater.mjs',
+      'version.mjs'
     ].map((f) => path.join(__dirname, fs.existsSync(path.join(__dirname, 'lib')) ? 'lib' : '../lib', f))
   ];
   const readCodeSig = () =>
@@ -697,9 +834,14 @@ if (isStandalone) {
       .join('|');
   const bootCodeSig = readCodeSig();
 
+  let updBootTimer = null;
+  let updPollTimer = null;
+
   const shutdown = async () => {
     clearInterval(hbTimer);
     clearInterval(watchTimer);
+    if (updBootTimer) clearTimeout(updBootTimer);
+    if (updPollTimer) clearInterval(updPollTimer);
     flushDiskCacheSync(dataDir);
     bridge.stop();
     if (sidecarApp) {
@@ -710,6 +852,49 @@ if (isStandalone) {
     releaseLock();
     process.exit(0);
   };
+
+  scheduleGracefulRestartFn = () => {
+    setTimeout(() => void shutdown(), 700).unref?.();
+  };
+
+  const runScheduledUpdateCheck = async () => {
+    if (updateCheckInFlight || updateUpgradeInFlight) return;
+    const curCfg = loadDiagConfig(dataDir);
+    updateCheckInFlight = true;
+    let st;
+    try {
+      st = await checkForUpdate({ dataDir, currentVersion: VERSION, config: curCfg, force: false });
+      void bridge.broadcastUpdateStatus(st);
+    } finally {
+      updateCheckInFlight = false;
+    }
+    if (st?.ok && st?.updateAvailable && !st?.incompatibleNode && curCfg.autoUpdate && !updateUpgradeInFlight) {
+      updateUpgradeInFlight = true;
+      void bridge.broadcastUpdateStatus({ ...st, upgrading: true });
+      try {
+        const upg = await performUpgrade({
+          dataDir,
+          currentVersion: VERSION,
+          config: curCfg,
+          inProcessSidecar: hasSidecarSdkEnv
+        });
+        if (upg?.status) void bridge.broadcastUpdateStatus(upg.status);
+        if (upg?.ok && upg?.upgraded && hasSidecarSdkEnv) {
+          scheduleGracefulRestartFn();
+        }
+      } finally {
+        updateUpgradeInFlight = false;
+      }
+    }
+  };
+  updBootTimer = setTimeout(() => {
+    void runScheduledUpdateCheck().catch(() => {});
+  }, 30000);
+  updBootTimer.unref?.();
+  updPollTimer = setInterval(() => {
+    void runScheduledUpdateCheck().catch(() => {});
+  }, 6 * 60 * 60 * 1000);
+  updPollTimer.unref?.();
 
   const watchTimer = setInterval(() => {
     const curSig = readCodeSig();

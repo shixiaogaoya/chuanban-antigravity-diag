@@ -1,6 +1,6 @@
 # Chuanban Antigravity Quota & Request Diagnostics (`chuanban-diag`)
 
-[![Version](https://img.shields.io/badge/version-2.0.0-3D6470.svg)](https://github.com/shixiaogaoya/chuanban-antigravity-diag)
+[![Version](https://img.shields.io/badge/version-2.1.0-3D6470.svg)](https://github.com/shixiaogaoya/chuanban-antigravity-diag)
 [![Antigravity](https://img.shields.io/badge/Antigravity-%3E%3D2.37.0%20Sidecar%20UI-2F855A.svg)](https://github.com/shixiaogaoya/chuanban-antigravity-diag)
 [![Theme Patch](https://img.shields.io/badge/theme--patch-%3E%3D6.2.0%20%7C%206.0--6.1.x-3F6E7A.svg)](https://github.com/Anarcadia/chuanban-antigravity-theme-patch)
 [![Node](https://img.shields.io/badge/node-%3E%3D22.13-339933.svg)](https://nodejs.org/)
@@ -31,6 +31,7 @@
 | **压缩调用与多端会话统计缺失** | 合并桌面端、`agy` CLI 与运行态 WSL2 会话库（绝不冷唤醒休眠发行版），补齐 `step_type = 23` 上下文压缩计价，支持 `/btw`（`trajectory_type = 22`）去重与父会话归属折叠 | 下方三端汇总 KPI 与请求明细表 |
 | **美元计价不直观、汇率换算麻烦** | 后台 Sidecar 每 `24h` 自动拉取免 Key 公开汇率（三源回退 + 磁盘缓存 + 手动锁定），支持一键切换美元与人民币实时换算 | 顶栏 `[ $ USD \| ¥ CNY ]` + `$1 ≈ ¥x.xx` 胶囊 |
 | **右侧栏窄空间与全屏宽屏都要好用** | 原生响应式布局：右侧辅助分屏自动折叠为单列配额与 `2×2` KPI；左侧扩展栏全宽打开时展示双列配额、`4` 列 KPI 与全宽表格 | `/pane`（右栏）与 `/global`（全宽）双视图 |
+| **手动跟踪更新太麻烦** | 对接 GitHub Releases，后台每 `24h` 静默检查；有新版时顶栏显示提示胶囊并在 Antigravity「外观界面」同步挂载插件更新行，支持一键 SHA-256 校验下载与免重启热更新（可选静默自动更新开关），失败自动回滚旧版 | 顶栏更新胶囊 / 汇率设置抽屉 / 外观界面 / CLI `upgrade` |
 
 ---
 
@@ -49,7 +50,7 @@
 ![浅色主题与阈值设置抽屉](assets/preview-diag-light-settings.png)
 
 - **完整继承宿主主题变量**：无论是船板 8 套预设还是 Antigravity 原版配色，打开面板即刻跟随 `--background` / `--card` / `--primary` 与深浅亮度自动切换。
-- **可调阈值与汇率设置抽屉**：点击右上角 `规则` 或汇率胶囊展开设置，支持手动锁定汇率 / 立即更新汇率、微调掉缓存判定四项阈值以及切换「折叠分支重复调用」。
+- **可调阈值与汇率设置抽屉**：点击顶栏 `$1 ≈ ¥x.xx` 汇率胶囊展开设置，支持手动锁定汇率 / 立即更新汇率、微调掉缓存判定四项阈值、检查与热更新版本以及切换「折叠分支重复调用」。
 - **配额周期行点击筛选**：点击任意 `5h` 或 `周限额` 进度条，即可将该周期起止时间固定为过滤条件（支持与上方 KPI 状态叠加筛选）。
 
 ### 3. 对话右侧辅助分屏窄栏自适应（`/pane`）
@@ -85,6 +86,10 @@ node install.mjs install --json
 
 # 查看当前插件、Web UI 与 Sidecar 运行状态
 node install.mjs status --json
+
+# 检查 GitHub Releases 新版本 / 一键校验升级
+node install.mjs check-update --json --force
+node install.mjs upgrade --json
 
 # 无损卸载（移除插件目录与配置，同时清理遗留标记块）
 node install.mjs uninstall --json
@@ -149,7 +154,9 @@ chuanban-antigravity-diag/
 │   │   ├── pricing.mjs                # 模型池归类、单价映射与自定义 tokenPricing 支持
 │   │   ├── proto.mjs                  # 无 Schema Protobuf Wire 解码器
 │   │   ├── quota.mjs                  # 宿主 Fiber 配额读取表达式、归一化与磁盘缓存
-│   │   └── sources.mjs                # 桌面端 / CLI / 运行态 WSL2 源发现与只读读取
+│   │   ├── sources.mjs                # 桌面端 / CLI / 运行态 WSL2 源发现与只读读取
+│   │   ├── updater.mjs                # GitHub Releases 24h 检查、SHA-256 校验与原子热更新
+│   │   └── version.mjs                # 插件单源版本号与仓库常量
 │   ├── sidecar/
 │   │   ├── cdp-bridge.mjs             # DevToolsActivePort 宿主识别、配额读取与 RPC 桥接
 │   │   └── server.mjs                 # sidecar_sdk Web UI + standalone + 热重载文件监听

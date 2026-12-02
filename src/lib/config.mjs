@@ -6,6 +6,8 @@ import path from 'node:path';
 export const DEFAULT_DIAG_CONFIG = {
   currency: 'USD',
   rememberLastTab: false,
+  autoUpdate: false,
+  dismissedUpdateVersion: '',
   fxManualRate: null,
   fxFallbackRate: 7.25,
   thresholds: {
@@ -38,6 +40,9 @@ export function normalizeDiagConfig(raw = {}) {
   return {
     currency: String(src.currency || base.currency).toUpperCase() === 'CNY' ? 'CNY' : 'USD',
     rememberLastTab: Boolean(src.rememberLastTab),
+    autoUpdate: Boolean(src.autoUpdate),
+    dismissedUpdateVersion:
+      typeof src.dismissedUpdateVersion === 'string' ? src.dismissedUpdateVersion.trim().slice(0, 40) : '',
     fxManualRate,
     fxFallbackRate: Math.round(clampNum(src.fxFallbackRate, 1, 30, base.fxFallbackRate) * 10000) / 10000,
     thresholds: {

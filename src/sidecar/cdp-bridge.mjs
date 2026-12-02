@@ -252,6 +252,495 @@ export const HOST_THEME_WATCHER_INSTALL_EXPR = `(() => {
   } catch {}
 })()`;
 
+export const HOST_APPEARANCE_ROW_INSTALL_EXPR = `(() => {
+  try {
+    const prev = window.__ag_diag_appearance_row_v1;
+    if (prev && typeof prev.stop === 'function') {
+      try { prev.stop(); } catch {}
+    }
+
+    const STYLE_ID = 'ag-diag-host-upd-style';
+    const ROW_ATTR = 'data-ag-diag-update-row';
+    const DRAWER_ATTR = 'data-ag-diag-update-drawer';
+    const DIAG_IFRAME_SEL = 'iframe[src^="plugin://chuanban-diag--"]';
+
+    const pendingMap = (window.__ag_diag_host_rpc_pending_v1 = window.__ag_diag_host_rpc_pending_v1 || new Map());
+    if (!window.__ag_on_diag_rpc || !window.__ag_on_diag_rpc.__agDiagMux) {
+      const prevHandler = typeof window.__ag_on_diag_rpc === 'function' ? window.__ag_on_diag_rpc : null;
+      const mux = function (reqId, reply) {
+        const entry = pendingMap.get(String(reqId || ''));
+        if (entry) {
+          pendingMap.delete(String(reqId || ''));
+          clearTimeout(entry.timer);
+          if (reply && reply.ok) entry.resolve(reply.data);
+          else entry.reject(new Error(reply?.error || 'diag_rpc_failed'));
+          return;
+        }
+        if (prevHandler) {
+          try { prevHandler(reqId, reply); } catch {}
+        }
+      };
+      mux.__agDiagMux = true;
+      window.__ag_on_diag_rpc = mux;
+    }
+
+    const callDiagRpc = (method, params = {}, timeoutMs = 20000) =>
+      new Promise((resolve, reject) => {
+        if (typeof window.__agDiagRpc !== 'function') {
+          reject(new Error('diag_rpc_unavailable'));
+          return;
+        }
+        const reqId = 'host_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 8);
+        const timer = setTimeout(() => {
+          pendingMap.delete(reqId);
+          reject(new Error('diag_rpc_timeout'));
+        }, timeoutMs);
+        pendingMap.set(reqId, { resolve, reject, timer });
+        try {
+          window.__agDiagRpc(JSON.stringify({ reqId, method, params }));
+        } catch (err) {
+          clearTimeout(timer);
+          pendingMap.delete(reqId);
+          reject(err);
+        }
+      });
+
+    if (!document.getElementById(STYLE_ID) && document.head) {
+      const stEl = document.createElement('style');
+      stEl.id = STYLE_ID;
+      stEl.textContent = [
+        '@keyframes ag-diag-host-spin { to { transform: rotate(360deg); } }',
+        '.ag-diag-host-spin { animation: ag-diag-host-spin 0.8s linear infinite; display: inline-block; flex-shrink: 0; vertical-align: -1px; }',
+        ':where([data-ag-diag-update-row="1"]) { border-top: 1px solid color-mix(in srgb, var(--border, rgba(128,128,128,0.22)) 65%, transparent); }',
+        ':where([data-ag-diag-update-row="1"] .ag-patch-update-btn) { display: inline-flex; align-items: center; gap: 5px; }',
+        ':where([data-ag-diag-update-row="1"]:not(.styled-by-patch)) .ag-patch-update-label { font-size: 13px; font-weight: 500; color: var(--foreground, #fafafa); }',
+        ':where([data-ag-diag-update-row="1"] .ag-patch-ver-badge) { display: inline-flex; align-items: center; padding: 1px 7px; border-radius: 999px; font-size: 11px; font-weight: 600; font-variant-numeric: tabular-nums; }',
+        ':where([data-ag-diag-update-row="1"] .ag-patch-update-btn) { font-size: 12px; padding: 4px 10px; border-radius: 7px; border: 1px solid var(--border, rgba(128,128,128,0.28)); background: transparent; color: var(--foreground, inherit); cursor: pointer; }',
+        ':where([data-ag-diag-update-row="1"] .ag-patch-update-btn--primary) { background: var(--primary, #2F71E3); border-color: var(--primary, #2F71E3); color: var(--primary-foreground, #fff); }'
+      ].join('\\n');
+      document.head.appendChild(stEl);
+    }
+
+    const SPIN_SVG =
+      '<svg class="ag-diag-host-spin" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/></svg>';
+
+    let stopped = false;
+    let currentStatus = null;
+    let changelogOpen = false;
+    let checkTimer = 0;
+    let activeCard = null;
+    let cardObserver = null;
+
+    const isEn = () => document.documentElement?.getAttribute('data-ag-lang') === 'en';
+
+    const fmtChecked = (iso, en) => {
+      if (!iso) return en ? 'Not checked yet' : '尚未检查';
+      const ms = Date.parse(iso);
+      if (!Number.isFinite(ms)) return en ? 'Not checked yet' : '尚未检查';
+      const d = new Date(ms);
+      const p = (n) => String(n).padStart(2, '0');
+      const stamp = d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()) + ' ' + p(d.getHours()) + ':' + p(d.getMinutes());
+      return (en ? 'Last checked: ' : '上次检查: ') + stamp;
+    };
+
+    const fmtBytes = (bytes) => {
+      const n = Number(bytes) || 0;
+      if (!n) return '';
+      if (n >= 1024 * 1024) return (n / (1024 * 1024)).toFixed(1) + ' MB';
+      return Math.max(1, Math.round(n / 1024)) + ' KB';
+    };
+
+    const forwardToDiagFrames = (st) => {
+      try {
+        const frames = document.querySelectorAll(DIAG_IFRAME_SEL);
+        for (let i = 0; i < frames.length; i++) {
+          const cw = frames[i].contentWindow;
+          if (cw) cw.postMessage({ type: 'chuanban-diag:update-status', payload: st }, '*');
+        }
+      } catch {}
+    };
+
+    const findAnchorOnSettingsCard = () => {
+      const patchRow = document.querySelector('[data-ag-patch-update-row="1"]');
+      if (patchRow && patchRow.parentElement) {
+        const card = patchRow.parentElement;
+        const patchDrawer = card.querySelector('[data-ag-patch-update-drawer="1"]');
+        const baseCls = String(patchRow.className || '').replace(/\\bag-patch-update-row--stacked\\b/g, '').trim() ||
+          'py-2 px-3 w-full bg-transparent flex justify-between gap-4 items-center';
+        return { card, afterEl: patchDrawer || patchRow, baseCls };
+      }
+      const modal = document.querySelector('.settings-modal-container, [role="dialog"]');
+      if (!modal) return null;
+      const langRow = modal.querySelector('[data-ag-lang-row="1"], [data-ag-sys-follow-row="1"]');
+      if (langRow && langRow.parentElement) {
+        return {
+          card: langRow.parentElement,
+          afterEl: langRow.parentElement.lastElementChild,
+          baseCls: String(langRow.className || 'py-2 px-3 w-full bg-transparent flex justify-between gap-4 items-center')
+        };
+      }
+      const grp = modal.querySelector('[data-ag-theme-toggle-group="1"]');
+      if (grp) {
+        let row = grp.parentElement;
+        while (row && row.parentElement && row.parentElement !== modal && !row.parentElement.className?.includes('rounded')) {
+          row = row.parentElement;
+        }
+        if (row && row.parentElement) {
+          return {
+            card: row.parentElement,
+            afterEl: row.parentElement.lastElementChild,
+            baseCls: 'py-2 px-3 w-full bg-transparent flex justify-between gap-4 items-center'
+          };
+        }
+      }
+      return null;
+    };
+
+    const triggerCheck = async () => {
+      if (currentStatus?.checking || currentStatus?.upgrading) return;
+      currentStatus = { ...(currentStatus || {}), checking: true, error: '' };
+      renderAppearanceRow();
+      try {
+        const next = await callDiagRpc('checkUpdate', {}, 20000);
+        if (next && typeof next === 'object') {
+          currentStatus = { ...next, checking: false, upgrading: false };
+          forwardToDiagFrames(currentStatus);
+        }
+      } catch (err) {
+        currentStatus = { ...(currentStatus || {}), checking: false, error: err?.message || String(err) };
+      }
+      renderAppearanceRow();
+    };
+
+    const triggerUpgrade = async () => {
+      if (currentStatus?.checking || currentStatus?.upgrading) return;
+      currentStatus = { ...(currentStatus || {}), upgrading: true, error: '' };
+      renderAppearanceRow();
+      try {
+        const res = await callDiagRpc('performUpgrade', {}, 60000);
+        if (res?.status && typeof res.status === 'object') {
+          currentStatus = { ...res.status, upgrading: false, checking: false };
+        } else {
+          currentStatus = { ...(currentStatus || {}), upgrading: false, checking: false };
+        }
+        if (res && !res.ok) {
+          currentStatus.error = res.error || res.reason || 'upgrade_failed';
+        } else if (res?.upgraded && res.toVersion) {
+          currentStatus.currentVersion = res.toVersion;
+          currentStatus.updateAvailable = false;
+        }
+        forwardToDiagFrames(currentStatus);
+      } catch (err) {
+        currentStatus = { ...(currentStatus || {}), upgrading: false, error: err?.message || String(err) };
+      }
+      renderAppearanceRow();
+    };
+
+    const renderAppearanceRow = () => {
+      if (stopped) return;
+      const found = findAnchorOnSettingsCard();
+      if (!found || !found.card) {
+        if (cardObserver) {
+          cardObserver.disconnect();
+          cardObserver = null;
+          activeCard = null;
+        }
+        return;
+      }
+      const { card, afterEl, baseCls } = found;
+      if (activeCard !== card) {
+        if (cardObserver) cardObserver.disconnect();
+        activeCard = card;
+        cardObserver = new MutationObserver(scheduleSync);
+        cardObserver.observe(card, { childList: true });
+      }
+      if (!currentStatus) {
+        callDiagRpc('getUpdateStatus', {}, 5000)
+          .then((st) => {
+            if (st && typeof st === 'object') {
+              currentStatus = st;
+              renderAppearanceRow();
+            }
+          })
+          .catch(() => {});
+      }
+
+      let row = card.querySelector('[' + ROW_ATTR + '="1"]');
+      let drawer = card.querySelector('[' + DRAWER_ATTR + '="1"]');
+      if (!row) {
+        row = document.createElement('div');
+        row.setAttribute(ROW_ATTR, '1');
+        row.setAttribute('data-ag-plugin-ui', '1');
+        row.setAttribute('data-ag-no-i18n', '1');
+      }
+      if (!drawer) {
+        drawer = document.createElement('div');
+        drawer.setAttribute(DRAWER_ATTR, '1');
+        drawer.setAttribute('data-ag-plugin-ui', '1');
+        drawer.setAttribute('data-ag-no-i18n', '1');
+      }
+
+      if (afterEl && afterEl.parentElement === card) {
+        if (afterEl.nextSibling !== row) card.insertBefore(row, afterEl.nextSibling);
+      } else if (row.parentElement !== card) {
+        card.appendChild(row);
+      }
+      if (drawer.parentElement !== card || row.nextSibling !== drawer) {
+        card.insertBefore(drawer, row.nextSibling);
+      }
+
+      const st = currentStatus || { currentVersion: '2.1.0', latestVersion: '', updateAvailable: false, checkedAt: null, changelog: [] };
+      const en = isEn();
+      const curVer = String(st.currentVersion || '2.1.0').replace(/^v/i, '');
+      const latVer = String(st.latestVersion || curVer).replace(/^v/i, '');
+      const hasActiveUpdate = Boolean(st.updateAvailable && st.latestVersion && !st.incompatibleNode);
+      const clItems = Array.isArray(st.changelog) ? st.changelog : [];
+      const hasChangelog = clItems.length > 0;
+
+      const sig = JSON.stringify({
+        en,
+        curVer,
+        latVer,
+        avail: hasActiveUpdate,
+        incompat: Boolean(st.incompatibleNode),
+        chk: Boolean(st.checking),
+        upg: Boolean(st.upgrading),
+        err: st.error || '',
+        cat: st.checkedAt || '',
+        clLen: clItems.length,
+        open: changelogOpen
+      });
+      if (row.getAttribute('data-ag-diag-update-sig') === sig) return;
+      row.setAttribute('data-ag-diag-update-sig', sig);
+
+      row.className = hasActiveUpdate ? baseCls + ' ag-patch-update-row--stacked' : baseCls;
+      row.innerHTML = '';
+      drawer.innerHTML = '';
+      drawer.hidden = !(hasActiveUpdate && hasChangelog && changelogOpen);
+
+      const titleText = en ? 'Quota & Diagnostics' : '额度与诊断插件';
+      const busy = Boolean(st.checking || st.upgrading);
+
+      const makeCheckBtn = (ghost) => {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'ag-patch-update-btn' + (ghost ? ' ag-patch-update-btn--ghost' : '');
+        btn.disabled = busy;
+        btn.innerHTML = st.checking
+          ? SPIN_SVG + '<span>' + (en ? 'Checking…' : '检查中…') + '</span>'
+          : '<span>' + (en ? 'Check Update' : '检查更新') + '</span>';
+        btn.addEventListener('click', (ev) => {
+          ev.preventDefault();
+          ev.stopPropagation();
+          void triggerCheck();
+        });
+        return btn;
+      };
+
+      if (hasActiveUpdate) {
+        const head = document.createElement('div');
+        head.className = 'ag-patch-update-head';
+
+        const titleWrap = document.createElement('div');
+        titleWrap.className = 'ag-patch-update-title-wrap';
+        const lbl = document.createElement('span');
+        lbl.className = 'ag-patch-update-label';
+        lbl.textContent = titleText;
+        const badge = document.createElement('span');
+        badge.className = 'ag-patch-ver-badge is-available';
+        badge.textContent = 'v' + curVer + ' → v' + latVer;
+        titleWrap.appendChild(lbl);
+        titleWrap.appendChild(badge);
+        head.appendChild(titleWrap);
+
+        const desc = document.createElement('div');
+        desc.className = 'ag-patch-update-desc';
+        const parts = [];
+        const sz = fmtBytes(st.bundleBytes);
+        if (sz) parts.push(sz);
+        parts.push('GitHub Releases');
+        parts.push(en ? 'No client restart needed' : '支持免重启热更新');
+        desc.textContent = parts.join(' · ');
+
+        const actions = document.createElement('div');
+        actions.className = 'ag-patch-update-actions';
+
+        const upgBtn = document.createElement('button');
+        upgBtn.type = 'button';
+        upgBtn.className = 'ag-patch-update-btn ag-patch-update-btn--primary';
+        upgBtn.disabled = busy;
+        upgBtn.innerHTML = st.upgrading
+          ? SPIN_SVG + '<span>' + (en ? 'Updating…' : '更新中…') + '</span>'
+          : '<span>' + (en ? 'Hot Update' : '立即热更新') + '</span>';
+        upgBtn.addEventListener('click', (ev) => {
+          ev.preventDefault();
+          ev.stopPropagation();
+          void triggerUpgrade();
+        });
+        actions.appendChild(upgBtn);
+
+        if (hasChangelog) {
+          const clBtn = document.createElement('button');
+          clBtn.type = 'button';
+          clBtn.className = 'ag-patch-update-btn';
+          clBtn.textContent = changelogOpen ? (en ? 'Hide Notes' : '收起日志') : en ? 'Changelog' : '更新日志';
+          clBtn.addEventListener('click', (ev) => {
+            ev.preventDefault();
+            ev.stopPropagation();
+            changelogOpen = !changelogOpen;
+            row.removeAttribute('data-ag-diag-update-sig');
+            renderAppearanceRow();
+          });
+          actions.appendChild(clBtn);
+        }
+
+        if (st.releaseUrl) {
+          const relBtn = document.createElement('button');
+          relBtn.type = 'button';
+          relBtn.className = 'ag-patch-update-btn';
+          relBtn.textContent = en ? 'Release Page' : '发行说明';
+          relBtn.addEventListener('click', (ev) => {
+            ev.preventDefault();
+            ev.stopPropagation();
+            try { window.open(st.releaseUrl, '_blank', 'noopener,noreferrer'); } catch {}
+          });
+          actions.appendChild(relBtn);
+        }
+
+        actions.appendChild(makeCheckBtn(true));
+        row.appendChild(head);
+        row.appendChild(desc);
+        row.appendChild(actions);
+
+        if (st.error) {
+          const errLine = document.createElement('div');
+          errLine.className = 'ag-patch-update-error';
+          errLine.textContent = (en ? 'Update failed: ' : '更新失败: ') + st.error;
+          row.appendChild(errLine);
+        }
+
+        if (hasChangelog && changelogOpen) {
+          drawer.hidden = false;
+          const ul = document.createElement('ul');
+          ul.className = 'ag-patch-update-cl-list';
+          for (const item of clItems.slice(0, 6)) {
+            const li = document.createElement('li');
+            li.textContent = item;
+            ul.appendChild(li);
+          }
+          drawer.appendChild(ul);
+        }
+      } else {
+        const leftCol = document.createElement('div');
+        leftCol.className = 'ag-patch-update-left flex-1 flex flex-col gap-0.5';
+
+        const titleWrap = document.createElement('div');
+        titleWrap.className = 'ag-patch-update-title-wrap';
+        const lbl = document.createElement('span');
+        lbl.className = 'ag-patch-update-label';
+        lbl.textContent = titleText;
+        const badge = document.createElement('span');
+        badge.className = 'ag-patch-ver-badge ' + (st.incompatibleNode ? 'is-ignored' : 'is-ok');
+        badge.textContent = st.incompatibleNode
+          ? 'v' + curVer + ' → v' + latVer + (en ? ' · Node too old' : ' · 需升级 Node')
+          : 'v' + curVer + ' · ' + (en ? 'Up to date' : '已是最新');
+        titleWrap.appendChild(lbl);
+        titleWrap.appendChild(badge);
+        leftCol.appendChild(titleWrap);
+
+        const desc = document.createElement('div');
+        desc.className = 'ag-patch-update-desc';
+        desc.textContent = st.checking
+          ? en ? 'Checking GitHub Releases…' : '正在检查 GitHub Releases…'
+          : st.incompatibleNode
+            ? (en ? 'Requires Node >= ' : '需 Node >= ') + (st.minNodeVersion || '22.13.0')
+            : fmtChecked(st.checkedAt, en);
+        leftCol.appendChild(desc);
+
+        if (st.error) {
+          const errLine = document.createElement('div');
+          errLine.className = 'ag-patch-update-error';
+          errLine.textContent = (en ? 'Check failed: ' : '检查失败: ') + st.error;
+          leftCol.appendChild(errLine);
+        }
+
+        const rightCol = document.createElement('div');
+        rightCol.className = 'ag-patch-update-right shrink-0 flex items-center gap-1.5';
+        rightCol.appendChild(makeCheckBtn(false));
+
+        row.appendChild(leftCol);
+        row.appendChild(rightCol);
+      }
+    };
+
+    const scheduleSync = () => {
+      if (stopped) return;
+      if (checkTimer) clearTimeout(checkTimer);
+      requestAnimationFrame(renderAppearanceRow);
+      checkTimer = setTimeout(() => {
+        checkTimer = 0;
+        renderAppearanceRow();
+      }, 90);
+    };
+
+    const onClickSync = () => {
+      if (stopped) return;
+      if (activeCard || document.querySelector('.settings-modal-container, [role="dialog"]')) {
+        scheduleSync();
+        return;
+      }
+      if (checkTimer) clearTimeout(checkTimer);
+      checkTimer = setTimeout(() => {
+        checkTimer = 0;
+        if (document.querySelector('.settings-modal-container, [role="dialog"]')) {
+          renderAppearanceRow();
+        }
+      }, 120);
+    };
+
+    const onKeyDown = (ev) => {
+      if ((ev.ctrlKey || ev.metaKey) && ev.key === ',') scheduleSync();
+    };
+
+    const bodyObs = new MutationObserver(scheduleSync);
+    if (document.body) {
+      bodyObs.observe(document.body, { childList: true });
+    }
+    document.addEventListener('click', onClickSync, true);
+    document.addEventListener('keydown', onKeyDown, true);
+
+    window.__ag_diag_on_update_status = (st) => {
+      if (!st || typeof st !== 'object') return;
+      currentStatus = { ...(currentStatus || {}), ...st };
+      forwardToDiagFrames(currentStatus);
+      renderAppearanceRow();
+    };
+
+    window.__ag_diag_appearance_row_v1 = {
+      refresh: renderAppearanceRow,
+      stop() {
+        stopped = true;
+        if (checkTimer) clearTimeout(checkTimer);
+        bodyObs.disconnect();
+        if (cardObserver) cardObserver.disconnect();
+        document.removeEventListener('click', onClickSync, true);
+        document.removeEventListener('keydown', onKeyDown, true);
+        document.querySelectorAll('[' + ROW_ATTR + '="1"], [' + DRAWER_ATTR + '="1"]').forEach((el) => el.remove());
+        const stEl = document.getElementById(STYLE_ID);
+        if (stEl) stEl.remove();
+        window.__ag_diag_on_update_status = null;
+      }
+    };
+
+    scheduleSync();
+    callDiagRpc('getUpdateStatus', {}, 5000)
+      .then((st) => {
+        if (st && typeof st === 'object') window.__ag_diag_on_update_status(st);
+      })
+      .catch(() => {});
+  } catch {}
+})()`;
+
 const HOST_PROBE_EXPRESSION = `(function(){
   try {
     var loc = window.location;
@@ -576,6 +1065,10 @@ export class CdpDiagBridge {
           returnByValue: false
         });
         await send('Runtime.evaluate', {
+          expression: HOST_APPEARANCE_ROW_INSTALL_EXPR,
+          returnByValue: false
+        });
+        await send('Runtime.evaluate', {
           expression:
             "window.__ag_diag_bridge_ready = true; try { window.dispatchEvent(new CustomEvent('ag-diag-bridge-ready')); } catch (e) {}",
           returnByValue: false
@@ -725,6 +1218,21 @@ export class CdpDiagBridge {
       return this.latestHostTheme || val;
     } catch {
       return this.latestHostTheme;
+    }
+  }
+
+  async broadcastUpdateStatus(statusPayload) {
+    if (!statusPayload || typeof statusPayload !== 'object') return;
+    const jsonLit = JSON.stringify(statusPayload);
+    const expr = `if (typeof window.__ag_diag_on_update_status === 'function') { window.__ag_diag_on_update_status(${jsonLit}); }`;
+    const tasks = [];
+    for (const s of this.sessions.values()) {
+      if (s.hostConfirmed && s.ws?.readyState === WebSocket.OPEN && typeof s.send === 'function') {
+        tasks.push(s.send('Runtime.evaluate', { expression: expr, returnByValue: false }, 2000).catch(() => {}));
+      }
+    }
+    if (tasks.length > 0) {
+      await Promise.allSettled(tasks);
     }
   }
 }

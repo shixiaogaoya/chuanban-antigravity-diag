@@ -69,10 +69,18 @@ test('parses community plugin CLI flags and derives host .gemini paths from --ta
     json: true,
     purge: true,
     legacyUi: true,
+    noStop: false,
+    force: false,
     help: false,
     targetDir: '/tmp/host-user/.gemini/antigravity/theme-patch/user',
     homeDir: ''
   });
+
+  const b = parseCliArgs(['upgrade', '--no-stop', '--force', '--json']);
+  assert.equal(b.command, 'upgrade');
+  assert.equal(b.noStop, true);
+  assert.equal(b.force, true);
+  assert.equal(b.json, true);
 
   const wslTarget = '/tmp/winhome/.gemini/antigravity/theme-patch/user';
   const derived = resolveDefaultPaths('/home/wsluser', { targetDir: wslTarget });

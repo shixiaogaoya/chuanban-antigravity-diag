@@ -57,9 +57,26 @@
   let fxState = { rate: 7.25, mode: 'fallback', source: 'fallback', updatedAtMs: 0, stale: true };
   let diagConfig = {
     currency,
+    autoUpdate: false,
     fxManualRate: null,
     fxFallbackRate: 7.25,
     thresholds: { maxIntervalSec: 300, minContextTok: 16000, minCacheRate: 0.5, maxDropPct: 0.3 }
+  };
+  let updateState = {
+    currentVersion: '2.1.0',
+    latestVersion: '',
+    updateAvailable: false,
+    incompatibleNode: false,
+    minNodeVersion: '22.13.0',
+    noRelease: false,
+    checking: false,
+    upgrading: false,
+    hotReloading: false,
+    checkedAt: null,
+    changelog: [],
+    releaseUrl: 'https://github.com/shixiaogaoya/chuanban-antigravity-diag/releases',
+    autoUpdate: false,
+    error: ''
   };
 
   let quotaResp = { status: 'idle', reason: '', cdpConnected: false, quota: null };
@@ -277,8 +294,9 @@
             : `缓存 ¥${rateVal}`
           : `$1 ≈ ¥${rateVal}`;
     fxPill.title = en
-      ? 'Click to configure FX rate & cache-drop diagnostic thresholds'
-      : '点击设置汇率与掉缓存诊断阈值';
+      ? 'Click to open FX, cache-drop rules & plugin updates'
+      : '点击展开汇率、掉缓存规则与插件更新设置';
+    fxPill.classList.toggle('active', settingsDrawerOpen);
 
     const busy = quotaLoading || diagLoading;
     const refreshBtn = $('ag-diag-refresh-all');
@@ -288,9 +306,19 @@
       ? 'Refresh live quotas and request logs (Shift+Click to rebuild SQLite index)'
       : '刷新实时额度与请求明细（Shift+点击强制重扫索引）';
 
-    const settingsLbl = $('ag-diag-settings-lbl');
-    if (settingsLbl) settingsLbl.textContent = en ? 'Rules' : '规则';
-    $('ag-diag-settings-btn').title = en ? 'Configure manual FX rate & thresholds' : '配置手动汇率与掉缓存阈值';
+    const updatePill = $('ag-diag-update-pill');
+    const hasNewVer = Boolean(updateState.updateAvailable && updateState.latestVersion);
+    if (updatePill) {
+      updatePill.hidden = !hasNewVer;
+      if (hasNewVer) {
+        updatePill.innerHTML =
+          `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5"/><polyline points="5 12 12 5 19 12"/></svg>` +
+          `<span>${esc(en ? `Update v${updateState.latestVersion}` : `新版 v${updateState.latestVersion}`)}</span>`;
+        updatePill.title = en ? 'Click to view changelog and hot-update' : '点击查看更新日志并热更新';
+      } else {
+        updatePill.innerHTML = '';
+      }
+    }
 
     document.querySelectorAll('#ag-diag-curr-sw .diag-seg-btn').forEach((btn) => {
       btn.classList.toggle('active', btn.getAttribute('data-diag-cur') === currency);
@@ -558,6 +586,61 @@
             ? `Auto-updated (24h): $1 ≈ ¥${rateNow}`
             : `24h 自动汇率：当前 $1 ≈ ¥${rateNow}`;
 
+    const SPIN_SVG =
+      '<svg class="diag-btn-spin" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/></svg>';
+    const fmtCheckedHint = (iso) => {
+      if (!iso) return '';
+      const ms = Date.parse(iso);
+      if (!Number.isFinite(ms)) return '';
+      const d = new Date(ms);
+      const pad = (n) => String(n).padStart(2, '0');
+      const stamp = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+      return `${en ? ' · Last checked ' : ' · 上次检查 '}${stamp}`;
+    };
+
+    const updBusy = Boolean(updateState.checking || updateState.upgrading || updateState.hotReloading);
+    const verLabel = `v${updateState.currentVersion || '2.1.0'}`;
+    let updTone = 'muted';
+    let updStatusText = en ? 'Not checked yet' : '尚未检查更新';
+    if (updateState.hotReloading) {
+      updTone = 'primary';
+      updStatusText = en ? 'Reloading new version…' : '正在热重启加载新版本…';
+    } else if (updateState.upgrading) {
+      updTone = 'primary';
+      updStatusText = en ? 'Downloading & installing…' : '正在下载并校验安装包…';
+    } else if (updateState.checking) {
+      updTone = 'primary';
+      updStatusText = en ? 'Checking GitHub Releases…' : '正在检查 GitHub Releases…';
+    } else if (updateState.incompatibleNode && updateState.latestVersion) {
+      updTone = 'warn';
+      updStatusText = en
+        ? `v${updateState.latestVersion} requires Node ≥ ${updateState.minNodeVersion || '22.13.0'}`
+        : `新版 v${updateState.latestVersion} 需 Node ≥ ${updateState.minNodeVersion || '22.13.0'}`;
+    } else if (updateState.updateAvailable && updateState.latestVersion) {
+      updTone = 'primary';
+      updStatusText = en ? `New version v${updateState.latestVersion} available` : `发现新版 v${updateState.latestVersion}`;
+    } else if (updateState.error) {
+      updTone = 'err';
+      updStatusText = en ? `Update failed: ${updateState.error}` : `检查/更新失败：${updateState.error}`;
+    } else if (updateState.checkedAt) {
+      updTone = 'ok';
+      updStatusText = (en ? 'Up to date' : '已是最新版本') + fmtCheckedHint(updateState.checkedAt);
+    }
+    const updNotes = Array.isArray(updateState.changelog) ? updateState.changelog.slice(0, 4) : [];
+    const showApplyBtn = Boolean(updateState.updateAvailable && !updateState.incompatibleNode);
+    const notesHtml =
+      updateState.updateAvailable && updNotes.length > 0
+        ? `<ul class="diag-upd-notes">${updNotes.map((line) => `<li>${esc(line)}</li>`).join('')}</ul>`
+        : '';
+    const checkBtnInner = updateState.checking
+      ? `${SPIN_SVG}<span>${en ? 'Checking…' : '检查中…'}</span>`
+      : `<span>${en ? 'Check Update' : '检查更新'}</span>`;
+    const applyBtnInner = updateState.hotReloading
+      ? `${SPIN_SVG}<span>${en ? 'Reloading…' : '重载中…'}</span>`
+      : updateState.upgrading
+        ? `${SPIN_SVG}<span>${en ? 'Updating…' : '更新中…'}</span>`
+        : `<span>${en ? 'Hot Update' : '立即热更新'}</span>`;
+
     return (
       `<div class="diag-card diag-drawer">` +
       `  <div class="diag-drawer-fx-bar">` +
@@ -584,11 +667,33 @@
       `      <input id="ag-diag-cfg-drop" class="diag-input diag-num" type="number" min="5" max="95" value="${Math.round(Number(th.maxDropPct ?? 0.3) * 100)}" />` +
       `    </label>` +
       `  </div>` +
+      `  <div class="diag-drawer-upd-bar">` +
+      `    <div class="diag-upd-row">` +
+      `      <div class="diag-upd-meta">` +
+      `        <span class="diag-upd-ver diag-num">${esc(verLabel)}</span>` +
+      `        <span class="diag-upd-status" data-tone="${updTone}">${esc(updStatusText)}</span>` +
+      `      </div>` +
+      `      <div class="diag-upd-actions">` +
+      `        <button type="button" id="ag-diag-upd-check" class="diag-btn" ${updBusy ? 'disabled' : ''}>${checkBtnInner}</button>` +
+      (showApplyBtn
+        ? `<button type="button" id="ag-diag-upd-apply" class="diag-primary-btn" ${updBusy ? 'disabled' : ''}>${applyBtnInner}</button>`
+        : '') +
+      (updateState.updateAvailable && updateState.releaseUrl
+        ? `<a class="diag-btn diag-link-btn" href="${esc(updateState.releaseUrl)}" target="_blank" rel="noopener noreferrer">${en ? 'Notes' : '发行说明'}</a>`
+        : '') +
+      `      </div>` +
+      `    </div>` +
+      notesHtml +
+      `  </div>` +
       `  <div class="diag-drawer-actions">` +
       `    <div class="diag-drawer-toggles">` +
       `      <label class="diag-check-lbl">` +
       `        <input id="ag-diag-dedupe-cb" type="checkbox" ${queryState.dedupeForks ? 'checked' : ''} />` +
       `        <span>${en ? 'Fold Fork Duplicates' : '折叠分支重复调用'}</span>` +
+      `      </label>` +
+      `      <label class="diag-check-lbl">` +
+      `        <input id="ag-diag-autoupd-cb" type="checkbox" ${diagConfig?.autoUpdate ? 'checked' : ''} />` +
+      `        <span>${en ? 'Auto-update silently' : '有新版时静默自动更新'}</span>` +
       `      </label>` +
       `    </div>` +
       `    <button type="button" id="ag-diag-cfg-close" class="diag-btn">${en ? 'Close' : '收起'}</button>` +
@@ -954,13 +1059,29 @@
     syncHostScheme();
   }
 
+  function applyUpdatePayload(u) {
+    if (!u || typeof u !== 'object') return;
+    updateState = {
+      ...updateState,
+      ...u,
+      checking: Boolean(u.checking),
+      upgrading: Boolean(u.upgrading),
+      hotReloading: Boolean(updateState.hotReloading || u.hotReloading)
+    };
+  }
+
   // ---- API Fetchers ----
   async function fetchHealthAndFx() {
     try {
-      const [hRes, fxRes] = await Promise.all([apiFetch('/api/health', { method: 'GET' }), apiFetch('/api/fx', { method: 'GET' })]);
+      const [hRes, fxRes, updRes] = await Promise.all([
+        apiFetch('/api/health', { method: 'GET' }),
+        apiFetch('/api/fx', { method: 'GET' }),
+        apiFetch('/api/update', { method: 'GET' })
+      ]);
       if (hRes.ok) {
         const h = await hRes.json();
         if (h?.uiLang === 'en' || h?.uiLang === 'zh-CN') lang = h.uiLang;
+        if (h?.version) updateState.currentVersion = h.version;
         if (Number(h?.themeSeq) > 0) lastThemeSeq = Number(h.themeSeq);
         if (h?.hostTheme) applyHostTheme(h.hostTheme);
       }
@@ -975,8 +1096,33 @@
           }
         }
       }
+      if (updRes.ok) {
+        const updJson = await updRes.json();
+        applyUpdatePayload(updJson);
+      }
     } catch {}
     renderAll();
+  }
+
+  function pollHotReloadReady(prevPid) {
+    const started = Date.now();
+    const timer = setInterval(async () => {
+      if (Date.now() - started > 12000) {
+        clearInterval(timer);
+        updateState.hotReloading = false;
+        renderAll();
+        return;
+      }
+      try {
+        const res = await apiFetch('/api/health', { method: 'GET' });
+        if (!res.ok) return;
+        const h = await res.json();
+        if (h?.ok && (!prevPid || Number(h.pid) !== Number(prevPid) || h.version !== updateState.currentVersion)) {
+          clearInterval(timer);
+          window.location.reload();
+        }
+      } catch {}
+    }, 600);
   }
 
   async function fetchQuota(force = false) {
@@ -1112,7 +1258,14 @@
       return;
     }
 
-    if (target.closest('#ag-diag-fx-pill') || target.closest('#ag-diag-settings-btn')) {
+    if (target.closest('#ag-diag-update-pill')) {
+      settingsDrawerOpen = true;
+      renderAll();
+      $('ag-diag-drawer-zone')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      return;
+    }
+
+    if (target.closest('#ag-diag-fx-pill')) {
       settingsDrawerOpen = !settingsDrawerOpen;
       renderAll();
       return;
@@ -1268,6 +1421,58 @@
       return;
     }
 
+    if (target.closest('#ag-diag-upd-check')) {
+      updateState.checking = true;
+      updateState.error = '';
+      renderAll();
+      try {
+        const res = await apiFetch('/api/update/check', { method: 'POST' });
+        const json = await res.json();
+        applyUpdatePayload(json);
+      } catch (err) {
+        updateState.error = String(err?.message || err || 'check_failed');
+      } finally {
+        updateState.checking = false;
+        renderAll();
+      }
+      return;
+    }
+
+    if (target.closest('#ag-diag-upd-apply')) {
+      updateState.upgrading = true;
+      updateState.error = '';
+      renderAll();
+      let prevPid = 0;
+      try {
+        const hRes = await apiFetch('/api/health', { method: 'GET' });
+        if (hRes.ok) prevPid = Number((await hRes.json())?.pid) || 0;
+      } catch {}
+      try {
+        const res = await apiFetch('/api/update/upgrade', { method: 'POST' });
+        const json = await res.json();
+        if (json?.status) applyUpdatePayload(json.status);
+        if (!json?.ok) {
+          updateState.error = String(json?.error || json?.reason || 'upgrade_failed');
+        } else if (json?.upgraded) {
+          updateState.updateAvailable = false;
+          if (json.toVersion) updateState.currentVersion = json.toVersion;
+          if (json.hotReloading) {
+            updateState.hotReloading = true;
+            updateState.upgrading = false;
+            renderAll();
+            setTimeout(() => pollHotReloadReady(prevPid), 900);
+            return;
+          }
+        }
+      } catch (err) {
+        updateState.error = String(err?.message || err || 'upgrade_failed');
+      } finally {
+        updateState.upgrading = false;
+        renderAll();
+      }
+      return;
+    }
+
     if (target.closest('#ag-diag-cfg-save')) {
       const rawFx = $('ag-diag-cfg-fx')?.value?.trim();
       const fxManualRate = rawFx ? Number(rawFx) : null;
@@ -1298,7 +1503,7 @@
     }
   });
 
-  document.addEventListener('change', (ev) => {
+  document.addEventListener('change', async (ev) => {
     const target = ev.target;
     if (!(target instanceof HTMLElement)) return;
     if (target.id === 'ag-diag-model-sel') {
@@ -1321,6 +1526,21 @@
       queryState.dedupeForks = Boolean(target.checked);
       queryState.page = 1;
       void fetchQuery(false);
+    } else if (target.id === 'ag-diag-autoupd-cb' && target instanceof HTMLInputElement) {
+      const autoUpdate = Boolean(target.checked);
+      diagConfig = { ...diagConfig, autoUpdate };
+      updateState.autoUpdate = autoUpdate;
+      try {
+        const res = await apiFetch('/api/config', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ autoUpdate })
+        });
+        if (res.ok) {
+          const json = await res.json();
+          if (json?.config) diagConfig = json.config;
+        }
+      } catch {}
     }
   });
 
@@ -1408,6 +1628,13 @@
   window.addEventListener('message', (ev) => {
     const data = ev?.data;
     if (!data || typeof data !== 'object') return;
+    if (data.type === 'chuanban-diag:update-status' && (ev.source === window.parent || ev.source === window)) {
+      if (data.payload && typeof data.payload === 'object') {
+        applyUpdatePayload(data.payload);
+        renderAll();
+      }
+      return;
+    }
     if (data.type === 'chuanban-diag:theme-sync' && (ev.source === window.parent || ev.source === window)) {
       directHostSyncActive = true;
       lastDirectSyncAt = Date.now();

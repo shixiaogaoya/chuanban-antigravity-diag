@@ -1,20 +1,38 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 import {
   CdpDiagBridge,
+  HOST_APPEARANCE_ROW_INSTALL_EXPR,
   HOST_THEME_KEYS,
   HOST_THEME_SNAPSHOT_EXPR,
   HOST_THEME_WATCHER_INSTALL_EXPR
 } from '../src/sidecar/cdp-bridge.mjs';
 
-test('HOST_THEME_SNAPSHOT_EXPR and HOST_THEME_WATCHER_INSTALL_EXPR compile cleanly', () => {
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+
+test('sidecar frontend scripts parse cleanly without syntax errors', () => {
+  for (const rel of ['../src/ui/sidecar/app.js', '../src/ui/diag-logic.js', '../src/ui/diag-ui.js']) {
+    const code = fs.readFileSync(path.resolve(__dirname, rel), 'utf8');
+    assert.doesNotThrow(() => new Function(code), `${rel} must parse cleanly`);
+  }
+});
+
+test('HOST_THEME_SNAPSHOT_EXPR, HOST_THEME_WATCHER_INSTALL_EXPR, and HOST_APPEARANCE_ROW_INSTALL_EXPR compile cleanly', () => {
   assert.ok(HOST_THEME_KEYS.includes('--background'));
   assert.ok(HOST_THEME_KEYS.includes('--font-sans'));
   assert.doesNotThrow(() => new Function(`return (${HOST_THEME_SNAPSHOT_EXPR});`));
   assert.doesNotThrow(() => new Function(`return (${HOST_THEME_WATCHER_INSTALL_EXPR});`));
+  assert.doesNotThrow(() => new Function(`return (${HOST_APPEARANCE_ROW_INSTALL_EXPR});`));
   assert.match(HOST_THEME_WATCHER_INSTALL_EXPR, /chuanban-diag:theme-sync/);
   assert.match(HOST_THEME_WATCHER_INSTALL_EXPR, /chuanban-diag:request-theme/);
   assert.match(HOST_THEME_WATCHER_INSTALL_EXPR, /requestAnimationFrame/);
+  assert.match(HOST_APPEARANCE_ROW_INSTALL_EXPR, /data-ag-diag-update-row/);
+  assert.match(HOST_APPEARANCE_ROW_INSTALL_EXPR, /data-ag-plugin-ui/);
+  assert.match(HOST_APPEARANCE_ROW_INSTALL_EXPR, /检查中…/);
+  assert.doesNotMatch(HOST_APPEARANCE_ROW_INSTALL_EXPR, /上次检查: 刚刚/);
 });
 
 test('CdpDiagBridge.applyHostThemeSnapshot deduplicates identical snapshots and bumps seq on changes', () => {

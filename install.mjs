@@ -4,7 +4,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-export const VERSION = '2.0.0';
+import { checkForUpdate, performUpgrade } from './src/lib/updater.mjs';
+import { VERSION } from './src/lib/version.mjs';
+
+export { VERSION };
 export const JS_START_MARKER = '/* __AG_PLUGIN_DIAG_START__ */';
 export const JS_END_MARKER = '/* __AG_PLUGIN_DIAG_END__ */';
 export const CSS_START_MARKER = '/* __AG_PLUGIN_DIAG_START__ */';
@@ -109,6 +112,8 @@ export function parseCliArgs(argv = []) {
   let json = false;
   let purge = false;
   let legacyUi = false;
+  let noStop = false;
+  let force = false;
   let help = false;
   let targetDir = '';
   let homeDir = '';
@@ -122,6 +127,10 @@ export function parseCliArgs(argv = []) {
       purge = true;
     } else if (arg === '--legacy-ui') {
       legacyUi = true;
+    } else if (arg === '--no-stop') {
+      noStop = true;
+    } else if (arg === '--force') {
+      force = true;
     } else if (arg === '--help' || arg === '-h') {
       help = true;
     } else if (arg === '--target-dir') {
@@ -154,6 +163,8 @@ export function parseCliArgs(argv = []) {
     json,
     purge,
     legacyUi,
+    noStop,
+    force,
     help,
     targetDir,
     homeDir
@@ -232,7 +243,7 @@ function copyDirFiles(srcDir, dstDir) {
   }
 }
 
-export async function runInstall(paths, { legacyUi = false, waitMs = 2500 } = {}) {
+export async function runInstall(paths, { legacyUi = false, waitMs = 2500, stopSidecar = true } = {}) {
   const userCustomJs = path.join(paths.userLayerDir, 'custom.js');
   const userCustomCss = path.join(paths.userLayerDir, 'custom.css');
   const hasUserLayer = fs.existsSync(paths.userLayerDir);
@@ -241,7 +252,9 @@ export async function runInstall(paths, { legacyUi = false, waitMs = 2500 } = {}
     Boolean(legacyUi) || (hasUserLayer && Boolean(themePatchVersion) && !isSemverAtLeast(themePatchVersion, '6.2.0'));
 
   // 1. Deploy plugin & sidecar bundle (incl. native Sidecar Web UI) into ~/.gemini/config/plugins/chuanban-diag/
-  stopRunningSidecar(paths.sidecarDataDir);
+  if (stopSidecar) {
+    stopRunningSidecar(paths.sidecarDataDir);
+  }
   const pluginSrc = path.join(__dirname, 'plugin');
   const sidecarSrc = path.join(__dirname, 'src', 'sidecar');
   const libSrc = path.join(__dirname, 'src', 'lib');
@@ -316,7 +329,7 @@ export async function runInstall(paths, { legacyUi = false, waitMs = 2500 } = {}
   }
 
   // 4. Wait briefly to see if Antigravity hot-started the sidecar
-  if (waitMs > 0) {
+  if (stopSidecar && waitMs > 0) {
     await new Promise((r) => setTimeout(r, waitMs));
   }
   const runtime = readRuntimeStatus(paths.sidecarDataDir);
@@ -413,7 +426,7 @@ export function runStatus(paths) {
 const isMain = process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));
 if (isMain) {
   const usage =
-    'Usage: node install.mjs <install|uninstall|status> [--json] [--purge] [--legacy-ui] [--target-dir <path>] [--home <path>]';
+    'Usage: node install.mjs <install|uninstall|status|check-update|upgrade> [--json] [--purge] [--legacy-ui] [--no-stop] [--force] [--target-dir <path>] [--home <path>]';
   let parsed;
   try {
     parsed = parseCliArgs(process.argv.slice(2));
@@ -430,8 +443,13 @@ if (isMain) {
     targetDir: parsed.targetDir,
     homeDir: parsed.homeDir
   });
+  const sidecarDataSubdir = path.join(paths.sidecarDataDir, 'diag_server', 'data');
   if (parsed.command === 'install') {
-    const out = await runInstall(paths, { legacyUi: parsed.legacyUi });
+    const out = await runInstall(paths, {
+      legacyUi: parsed.legacyUi,
+      stopSidecar: !parsed.noStop,
+      waitMs: parsed.noStop ? 0 : 2500
+    });
     console.log(JSON.stringify(out, null, 2));
   } else if (parsed.command === 'uninstall') {
     const out = runUninstall(paths, { purge: parsed.purge });
@@ -439,6 +457,26 @@ if (isMain) {
   } else if (parsed.command === 'status') {
     const out = runStatus(paths);
     console.log(JSON.stringify(out, null, 2));
+  } else if (parsed.command === 'check-update') {
+    const out = await checkForUpdate({
+      dataDir: sidecarDataSubdir,
+      currentVersion: VERSION,
+      force: parsed.force,
+      skipCooldown: parsed.force
+    });
+    console.log(JSON.stringify(out, null, 2));
+  } else if (parsed.command === 'upgrade') {
+    const out = await performUpgrade({
+      dataDir: sidecarDataSubdir,
+      homeDir: paths.homeDir,
+      currentVersion: VERSION,
+      targetDir: parsed.targetDir,
+      legacyUi: parsed.legacyUi,
+      inProcessSidecar: false,
+      allowReinstall: parsed.force
+    });
+    console.log(JSON.stringify(out, null, 2));
+    if (!out.ok) process.exitCode = 1;
   } else {
     console.error(usage);
     process.exit(1);

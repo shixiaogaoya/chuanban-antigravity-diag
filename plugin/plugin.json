@@ -2,7 +2,7 @@
   "name": "chuanban-diag",
   "display_name": "Chuanban Quota & Diagnostics",
   "displayName": "Chuanban Quota & Diagnostics",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "logo": "assets/logo.svg",
   "description": "Native Antigravity 2.37.0+ Sidecar UI plugin for live model-pool quota pace prediction, local SQLite cache-drop diagnostics, step_type=23 compaction billing, and CNY exchange rate.",
   "author": {

@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { VERSION } from '../src/lib/version.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const serverScript = path.resolve(__dirname, '..', 'src', 'sidecar', 'server.mjs');
@@ -13,7 +14,13 @@ test('serves native Sidecar Web UI pages, static assets, and JSON APIs in standa
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'diag-http-'));
   const mockPath = path.join(tmp, 'mock.json');
   const mockData = {
-    health: { ok: true, version: '2.0.0', uiLang: 'zh-CN', hasWebUi: true },
+    health: { ok: true, version: VERSION, uiLang: 'zh-CN', hasWebUi: true },
+    update: {
+      latestVersion: '2.9.0',
+      updateAvailable: true,
+      checkedAt: '2026-12-02T10:00:00.000Z',
+      changelog: ['Support auto-update']
+    },
     config: {
       currency: 'USD',
       rememberLastTab: false,
@@ -124,7 +131,12 @@ test('serves native Sidecar Web UI pages, static assets, and JSON APIs in standa
 
     const health = await (await fetch(`${baseUrl}/api/health`)).json();
     assert.equal(health.ok, true);
-    assert.equal(health.version, '2.0.0');
+    assert.equal(health.version, VERSION);
+
+    const upd = await (await fetch(`${baseUrl}/api/update`)).json();
+    assert.equal(upd.ok, true);
+    assert.equal(upd.updateAvailable, true);
+    assert.equal(upd.latestVersion, '2.9.0');
 
     const theme1 = await (await fetch(`${baseUrl}/api/theme`)).json();
     assert.equal(theme1.ok, true);
