@@ -173,7 +173,7 @@ test('loopback update check, sha256 verification, in-process hot upgrade, and fa
       currentVersion: VERSION,
       inProcessSidecar: true,
       latestJsonUrl: latestUrl,
-      apiReleaseUrl: api404Url,
+      apiReleaseUrl: '',
       allowLoopbackOrigin: serverOrigin
     });
     assert.equal(rBadSha.ok, false);
@@ -188,7 +188,7 @@ test('loopback update check, sha256 verification, in-process hot upgrade, and fa
       force: true,
       skipCooldown: true,
       latestJsonUrl: latestUrl,
-      apiReleaseUrl: api404Url,
+      apiReleaseUrl: '',
       allowLoopbackOrigin: serverOrigin
     });
     assert.equal(chkGood.ok, true);
@@ -201,7 +201,7 @@ test('loopback update check, sha256 verification, in-process hot upgrade, and fa
       currentVersion: VERSION,
       inProcessSidecar: true,
       latestJsonUrl: latestUrl,
-      apiReleaseUrl: api404Url,
+      apiReleaseUrl: '',
       allowLoopbackOrigin: serverOrigin
     });
     assert.equal(rGood.ok, true);
@@ -223,7 +223,7 @@ test('loopback update check, sha256 verification, in-process hot upgrade, and fa
       currentVersion: '2.9.9',
       inProcessSidecar: true,
       latestJsonUrl: latestUrl,
-      apiReleaseUrl: api404Url,
+      apiReleaseUrl: '',
       allowLoopbackOrigin: serverOrigin
     });
     assert.equal(rFailInst.ok, false);

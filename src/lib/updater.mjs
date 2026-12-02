@@ -141,7 +141,7 @@ function execFileAsync(bin, args, opts = {}) {
         windowsHide: true,
         maxBuffer: 1024 * 1024,
         timeout: 10000,
-        signal,
+        ...(signal ? { signal } : {}),
         ...restOpts
       },
       (err, stdout, stderr) => {
@@ -591,7 +591,9 @@ export async function checkForUpdate({
         resolve(val);
       };
       const tryBothDone = () => {
-        if (r1 && r2) finish({ r1, r2 });
+        if (r1 && r2) {
+          finish({ r1, r2, shortCircuitedNoRelease: Boolean(r2.is404 && !r1.candidate) });
+        }
       };
 
       fetchTextWithProxy(latestJsonUrl, { timeoutMs: 5500, allowLoopbackOrigin, signal: ch1Ac.signal })
@@ -613,8 +615,16 @@ export async function checkForUpdate({
         .then((res) => {
           r2 = parseApiReleaseChannel(res, allowLoopbackOrigin);
           if (r2.is404 && !(r1 && r1.candidate)) {
-            ch1Ac.abort();
-            finish({ r1, r2, shortCircuitedNoRelease: true });
+            if (!r1) {
+              if (!graceTimer) {
+                graceTimer = setTimeout(() => {
+                  ch1Ac.abort();
+                  finish({ r1, r2, shortCircuitedNoRelease: true });
+                }, 180);
+              }
+            } else {
+              finish({ r1, r2, shortCircuitedNoRelease: true });
+            }
             return;
           }
           if (r2.candidate && !r1 && !graceTimer && r2.candidate.sha256) {
