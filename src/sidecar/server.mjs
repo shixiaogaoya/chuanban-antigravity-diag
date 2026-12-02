@@ -210,20 +210,74 @@ async function getQuota({ force = false, bridgeInstance = null } = {}) {
   return job;
 }
 
+let lastServedThemeKey = '';
+let serverThemeSeq = 0;
+
+async function buildThemePayload(params = {}, bridgeInstance = null) {
+  if (mockFixture?.theme) {
+    const force = params?.force === true || params?.force === '1' || params?.force === 'true';
+    const since = Number(params?.since) || 0;
+    const seq = Number(mockFixture.theme.seq) || 1;
+    if (!force && since > 0 && since === seq) {
+      return { ok: true, seq, unchanged: true };
+    }
+    return { ok: true, seq, unchanged: false, ...mockFixture.theme };
+  }
+  const force = params?.force === true || params?.force === '1' || params?.force === 'true';
+  const since = Number(params?.since) || 0;
+  if (bridgeInstance) {
+    const cachedBefore = bridgeInstance.getCachedHostTheme();
+    if (force || !cachedBefore.hostTheme) {
+      await bridgeInstance.fetchHostTheme({ force });
+    }
+  }
+  const cached = bridgeInstance
+    ? bridgeInstance.getCachedHostTheme()
+    : { seq: 0, hostTheme: null, uiLang: '' };
+  const uiLang = cached.uiLang || readHostUiLang();
+  const themeKey = `${cached.seq}:${uiLang}:${cached.hostTheme ? 1 : 0}`;
+  if (themeKey !== lastServedThemeKey) {
+    lastServedThemeKey = themeKey;
+    serverThemeSeq += 1;
+  }
+  const seq = serverThemeSeq || 1;
+  if (!force && since > 0 && since === seq) {
+    return { ok: true, seq, unchanged: true };
+  }
+  return {
+    ok: true,
+    seq,
+    unchanged: false,
+    uiLang,
+    hostTheme: cached.hostTheme
+  };
+}
+
 async function buildHealthPayload(bridgeInstance = null) {
   if (mockFixture?.health) {
     return mockFixture.health;
   }
   const config = loadDiagConfig(dataDir);
-  const hostTheme = bridgeInstance ? await bridgeInstance.fetchHostTheme() : null;
+  const hostTheme = bridgeInstance ? await bridgeInstance.fetchHostTheme({ force: false }) : null;
+  const cached = bridgeInstance
+    ? bridgeInstance.getCachedHostTheme()
+    : { seq: 0, hostTheme: null, uiLang: '' };
+  const uiLang = cached.uiLang || readHostUiLang();
+  const effectiveTheme = cached.hostTheme || hostTheme;
+  const themeKey = `${cached.seq}:${uiLang}:${effectiveTheme ? 1 : 0}`;
+  if (themeKey !== lastServedThemeKey) {
+    lastServedThemeKey = themeKey;
+    serverThemeSeq += 1;
+  }
   return {
     ok: true,
     version: VERSION,
     pid: process.pid,
-    uiLang: readHostUiLang(),
+    uiLang,
     connectedTargets: bridgeInstance ? bridgeInstance.getConnectedCount() : 0,
     hasWebUi: hasSidecarSdkEnv || isStandalone,
-    hostTheme,
+    hostTheme: effectiveTheme,
+    themeSeq: serverThemeSeq || 1,
     dataDir,
     config
   };
@@ -234,6 +288,10 @@ async function handleRpc(method, params = {}, bridgeInstance = null) {
 
   if (method === 'ping' || method === 'health') {
     return buildHealthPayload(bridgeInstance);
+  }
+
+  if (method === 'getTheme') {
+    return buildThemePayload(params, bridgeInstance);
   }
 
   if (method === 'getFx') {
@@ -501,6 +559,11 @@ if (isStandalone) {
         res.end(JSON.stringify(await handleRpc('health', params)));
         return;
       }
+      if (pathname === '/api/theme' && (req.method === 'GET' || req.method === 'POST')) {
+        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify(await handleRpc('getTheme', params)));
+        return;
+      }
       if (pathname === '/api/fx' && req.method === 'GET') {
         res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
         res.end(JSON.stringify(await handleRpc('getFx', params)));
@@ -568,6 +631,8 @@ if (isStandalone) {
     }
 
     sidecarApp.api('/api/health', () => handleRpc('health', {}, bridge), 'GET');
+    sidecarApp.api('/api/theme', (data) => handleRpc('getTheme', data || {}, bridge), 'GET');
+    sidecarApp.api('/api/theme', (data) => handleRpc('getTheme', data || {}, bridge), 'POST');
     sidecarApp.api('/api/fx', () => handleRpc('getFx', {}, bridge), 'GET');
     sidecarApp.api('/api/fx/refresh', () => handleRpc('refreshFx', {}, bridge), 'POST');
     sidecarApp.api('/api/config', (data) => handleRpc('updateConfig', data || {}, bridge), 'POST');

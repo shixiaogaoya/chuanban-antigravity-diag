@@ -20,7 +20,12 @@
   --diag-radius: 10px;
 }
 
+[data-theme='light'] {
+  color-scheme: light;
+}
+
 [data-theme='dark'] {
+  color-scheme: dark;
   --diag-success: #55a97a;
   --diag-warn: #e0a44c;
   --diag-err: var(--error, #e0735c);
@@ -31,6 +36,12 @@
 
 * {
   box-sizing: border-box;
+}
+
+html.diag-theme-switching *,
+html.diag-theme-switching *::before,
+html.diag-theme-switching *::after {
+  transition-duration: 0ms !important;
 }
 
 /* Custom sleek scrollbars (replaces clunky native gray Windows bar) */

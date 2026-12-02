@@ -72,7 +72,18 @@
 
   let fetchSeq = 0;
   let searchTimer = null;
-  let lastLangProbeAt = 0;
+  let lastThemeSeq = 0;
+  let themeSyncInFlight = false;
+  let pendingForceThemeSync = false;
+  let lastThemeProbeAt = 0;
+  let lastAppliedHostThemeSig = '';
+  let hadCustomFontSans = false;
+  let themeRecheckTimer = null;
+  let themeSwitchRaf1 = 0;
+  let themeSwitchRaf2 = 0;
+  let themeSwitchFallbackTimer = 0;
+  let directHostSyncActive = false;
+  let lastDirectSyncAt = 0;
 
   const queryState = {
     rangePreset: '1h',
@@ -106,7 +117,10 @@
     const scale = c.startsWith('color(') ? 1 : 255;
     const [r, g, b] = nums.slice(0, 3).map((v) => v / scale);
     const lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
-    document.documentElement.dataset.theme = lum < 0.5 ? 'dark' : 'light';
+    const next = lum < 0.5 ? 'dark' : 'light';
+    if (document.documentElement.dataset.theme !== next) {
+      document.documentElement.dataset.theme = next;
+    }
   }
   syncHostScheme();
   new MutationObserver(syncHostScheme).observe(document.documentElement, {
@@ -868,23 +882,74 @@
     setZoneHtml($('ag-diag-foot-zone'), buildFooterZoneHtml(pag));
   }
 
-  function applyFallbackHostTheme(hostTheme) {
-    if (!hostTheme || typeof hostTheme !== 'object') return;
-    const inlineBg = document.documentElement.style.getPropertyValue('--background').trim();
-    if (inlineBg) return; // Official preload.js theme-change already injected inline variables
-    const vars = hostTheme.vars && typeof hostTheme.vars === 'object' ? hostTheme.vars : {};
-    const entries = Object.entries(vars).filter(([k, v]) => /^--[a-z0-9-]+$/i.test(k) && v && !/[;{}]/.test(String(v)));
-    let styleEl = document.getElementById('ag-diag-host-theme-fallback');
-    if (entries.length > 0) {
-      if (!styleEl) {
-        styleEl = document.createElement('style');
-        styleEl.id = 'ag-diag-host-theme-fallback';
-        document.head.appendChild(styleEl);
-      }
-      styleEl.textContent = `:root { ${entries.map(([k, v]) => `${k}: ${v};`).join(' ')} }`;
+  function clearThemeSwitchingClass() {
+    if (themeSwitchRaf1) {
+      cancelAnimationFrame(themeSwitchRaf1);
+      themeSwitchRaf1 = 0;
     }
-    if (typeof hostTheme.isDark === 'boolean' && !vars['--background']) {
-      document.documentElement.dataset.theme = hostTheme.isDark ? 'dark' : 'light';
+    if (themeSwitchRaf2) {
+      cancelAnimationFrame(themeSwitchRaf2);
+      themeSwitchRaf2 = 0;
+    }
+    if (themeSwitchFallbackTimer) {
+      clearTimeout(themeSwitchFallbackTimer);
+      themeSwitchFallbackTimer = 0;
+    }
+    document.documentElement?.classList.remove('diag-theme-switching');
+  }
+
+  function suppressThemeTransitionBriefly() {
+    const root = document.documentElement;
+    if (!root) return;
+    clearThemeSwitchingClass();
+    root.classList.add('diag-theme-switching');
+    themeSwitchFallbackTimer = setTimeout(clearThemeSwitchingClass, 60);
+    themeSwitchRaf1 = requestAnimationFrame(() => {
+      themeSwitchRaf1 = 0;
+      themeSwitchRaf2 = requestAnimationFrame(clearThemeSwitchingClass);
+    });
+  }
+
+  function applyHostTheme(hostTheme) {
+    if (!hostTheme || typeof hostTheme !== 'object') return;
+    const vars = hostTheme.vars && typeof hostTheme.vars === 'object' ? hostTheme.vars : {};
+    const entries = Object.entries(vars)
+      .filter(([k, v]) => /^--[a-z0-9-]+$/i.test(k) && v && !/[;{}]/.test(String(v)))
+      .sort(([a], [b]) => a.localeCompare(b));
+    const expectedBg = String(vars['--background'] || '').trim();
+    const docStyle = document.documentElement.style;
+    const currentInlineBg = docStyle.getPropertyValue('--background').trim();
+    const sig = JSON.stringify([Boolean(hostTheme.isDark), entries]);
+    if (sig === lastAppliedHostThemeSig && (!expectedBg || currentInlineBg === expectedBg)) {
+      syncHostScheme();
+      return;
+    }
+    const prevScheme = document.documentElement.dataset.theme || '';
+    const nextSchemeHint = typeof hostTheme.isDark === 'boolean' ? (hostTheme.isDark ? 'dark' : 'light') : '';
+    if ((expectedBg && currentInlineBg !== expectedBg) || (nextSchemeHint && nextSchemeHint !== prevScheme)) {
+      suppressThemeTransitionBriefly();
+    }
+    const legacyEl = document.getElementById('ag-diag-host-theme-fallback');
+    if (legacyEl) legacyEl.remove();
+
+    for (const [k, v] of entries) {
+      const val = String(v).trim();
+      if (docStyle.getPropertyValue(k).trim() !== val) {
+        docStyle.setProperty(k, val);
+      }
+    }
+    if (vars['--font-sans']) {
+      hadCustomFontSans = true;
+    } else if (hadCustomFontSans) {
+      docStyle.removeProperty('--font-sans');
+      hadCustomFontSans = false;
+    }
+    lastAppliedHostThemeSig = sig;
+    if (!expectedBg && typeof hostTheme.isDark === 'boolean') {
+      const next = hostTheme.isDark ? 'dark' : 'light';
+      if (document.documentElement.dataset.theme !== next) {
+        document.documentElement.dataset.theme = next;
+      }
     }
     syncHostScheme();
   }
@@ -896,7 +961,8 @@
       if (hRes.ok) {
         const h = await hRes.json();
         if (h?.uiLang === 'en' || h?.uiLang === 'zh-CN') lang = h.uiLang;
-        if (h?.hostTheme) applyFallbackHostTheme(h.hostTheme);
+        if (Number(h?.themeSeq) > 0) lastThemeSeq = Number(h.themeSeq);
+        if (h?.hostTheme) applyHostTheme(h.hostTheme);
       }
       if (fxRes.ok) {
         const fxJson = await fxRes.json();
@@ -1292,28 +1358,99 @@
     }
   });
 
-  // Sync host language when user toggles [ EN | 中文 ] in theme-patch settings
-  async function syncHostUiLangIfChanged() {
+  // Sync host theme, preset, contrast & [ EN | 中文 ] language via cached /api/theme
+  async function syncHostThemeAndLang({ force = false } = {}) {
+    if (themeSyncInFlight) {
+      if (force) pendingForceThemeSync = true;
+      return;
+    }
     const now = Date.now();
-    if (now - lastLangProbeAt < 700) return;
-    lastLangProbeAt = now;
+    if (!force && now - lastThemeProbeAt < 250) return;
+    lastThemeProbeAt = now;
+    themeSyncInFlight = true;
     try {
-      const res = await apiFetch('/api/health', { method: 'GET' });
+      const res = await apiFetch('/api/theme', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          since: force ? 0 : lastThemeSeq,
+          force: Boolean(force)
+        })
+      });
       if (!res.ok) return;
-      const h = await res.json();
-      if (h?.hostTheme) applyFallbackHostTheme(h.hostTheme);
-      if (h && (h.uiLang === 'en' || h.uiLang === 'zh-CN') && h.uiLang !== lang) {
-        lang = h.uiLang;
-        renderAll();
+      const t = await res.json();
+      if (t && Number(t.seq) > 0) lastThemeSeq = Number(t.seq);
+      if (t && !t.unchanged) {
+        if (t.hostTheme) applyHostTheme(t.hostTheme);
+        if ((t.uiLang === 'en' || t.uiLang === 'zh-CN') && t.uiLang !== lang) {
+          lang = t.uiLang;
+          renderAll();
+        }
       }
-    } catch {}
+    } catch {} finally {
+      themeSyncInFlight = false;
+      if (pendingForceThemeSync) {
+        pendingForceThemeSync = false;
+        void syncHostThemeAndLang({ force: true });
+      }
+    }
   }
 
-  window.addEventListener('focus', syncHostUiLangIfChanged);
-  document.addEventListener('pointerenter', syncHostUiLangIfChanged);
-  document.addEventListener('visibilitychange', () => {
-    if (!document.hidden) syncHostUiLangIfChanged();
+  // Direct host -> iframe same-frame theme sync + fallback HTTP check
+  function requestDirectHostTheme() {
+    if (window.parent && window.parent !== window) {
+      try {
+        window.parent.postMessage({ type: 'chuanban-diag:request-theme' }, '*');
+      } catch {}
+    }
+  }
+
+  window.addEventListener('message', (ev) => {
+    const data = ev?.data;
+    if (!data || typeof data !== 'object') return;
+    if (data.type === 'chuanban-diag:theme-sync' && (ev.source === window.parent || ev.source === window)) {
+      directHostSyncActive = true;
+      lastDirectSyncAt = Date.now();
+      const snap = data.payload;
+      if (snap && typeof snap === 'object') {
+        applyHostTheme(snap);
+        if ((snap.uiLang === 'en' || snap.uiLang === 'zh-CN') && snap.uiLang !== lang) {
+          lang = snap.uiLang;
+          renderAll();
+        }
+      }
+      return;
+    }
+    if (data.type === 'theme-change') {
+      const receivedAt = Date.now();
+      suppressThemeTransitionBriefly();
+      requestDirectHostTheme();
+      if (themeRecheckTimer) clearTimeout(themeRecheckTimer);
+      requestAnimationFrame(syncHostScheme);
+      themeRecheckTimer = setTimeout(() => {
+        themeRecheckTimer = null;
+        if (lastDirectSyncAt >= receivedAt) return;
+        void syncHostThemeAndLang({ force: true });
+      }, 180);
+    }
   });
+
+  window.addEventListener('focus', () => void syncHostThemeAndLang({ force: false }));
+  document.addEventListener('pointerenter', () => void syncHostThemeAndLang({ force: false }));
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) {
+      requestDirectHostTheme();
+      void syncHostThemeAndLang({ force: false });
+    }
+  });
+
+  setInterval(() => {
+    if (document.hidden) return;
+    if (directHostSyncActive && Date.now() - lastDirectSyncAt < 3800) return;
+    void syncHostThemeAndLang({ force: false });
+  }, 900);
+
+  requestDirectHostTheme();
 
   setInterval(() => {
     if (document.hidden) return;

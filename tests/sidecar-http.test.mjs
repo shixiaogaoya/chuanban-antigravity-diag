@@ -126,6 +126,33 @@ test('serves native Sidecar Web UI pages, static assets, and JSON APIs in standa
     assert.equal(health.ok, true);
     assert.equal(health.version, '2.0.0');
 
+    const theme1 = await (await fetch(`${baseUrl}/api/theme`)).json();
+    assert.equal(theme1.ok, true);
+    assert.equal(theme1.unchanged, false);
+    assert.ok(Number(theme1.seq) >= 1);
+
+    const themeUnchanged = await (
+      await fetch(`${baseUrl}/api/theme`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ since: theme1.seq })
+      })
+    ).json();
+    assert.equal(themeUnchanged.ok, true);
+    assert.equal(themeUnchanged.unchanged, true);
+    assert.equal(themeUnchanged.seq, theme1.seq);
+
+    const themeForced = await (
+      await fetch(`${baseUrl}/api/theme`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ since: theme1.seq, force: true })
+      })
+    ).json();
+    assert.equal(themeForced.ok, true);
+    assert.equal(themeForced.unchanged, false);
+    assert.equal(themeForced.seq, theme1.seq);
+
     const quota = await (await fetch(`${baseUrl}/api/quota`, { method: 'POST', body: '{}' })).json();
     assert.equal(quota.status, 'ready');
     assert.equal(quota.quota.groups[0].poolKey, 'Gemini');
