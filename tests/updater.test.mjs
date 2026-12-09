@@ -288,7 +288,7 @@ test('loopback update check, mandatory sha256, unsafe archive rejection, hot upg
       apiReleaseUrl: '',
       allowLoopbackOrigin: serverOrigin
     });
-    assert.equal(rGood.ok, true);
+    assert.equal(rGood.ok, true, JSON.stringify(rGood));
     assert.equal(rGood.upgraded, true);
     assert.equal(rGood.hotReloading, true);
     assert.equal(rGood.toVersion, '3.9.9');

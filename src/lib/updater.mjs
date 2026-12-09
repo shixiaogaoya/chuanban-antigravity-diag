@@ -816,7 +816,12 @@ export async function performUpgrade({
       return { ok: false, upgraded: false, reason: 'missing_sha256', error: err };
     }
 
-    workTmp = fs.mkdtempSync(path.join(os.tmpdir(), 'chuanban-diag-upg-'));
+    const rawWorkTmp = fs.mkdtempSync(path.join(os.tmpdir(), 'chuanban-diag-upg-'));
+    try {
+      workTmp = fs.realpathSync(rawWorkTmp);
+    } catch {
+      workTmp = rawWorkTmp;
+    }
     const archivePath = path.join(workTmp, 'bundle.tar.gz');
     const extractDir = path.join(workTmp, 'extract');
     fs.mkdirSync(extractDir, { recursive: true });

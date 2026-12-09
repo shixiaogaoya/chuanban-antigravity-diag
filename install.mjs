@@ -443,7 +443,21 @@ export function runStatus(paths) {
   };
 }
 
-const isMain = process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));
+export function sameFilePath(a, b) {
+  if (!a || !b) return false;
+  const norm = (p) => {
+    try {
+      return fs.realpathSync(p);
+    } catch {
+      return path.resolve(p);
+    }
+  };
+  const ra = norm(a);
+  const rb = norm(b);
+  return process.platform === 'win32' ? ra.toLowerCase() === rb.toLowerCase() : ra === rb;
+}
+
+const isMain = sameFilePath(process.argv[1], fileURLToPath(import.meta.url));
 if (isMain) {
   const usage =
     'Usage: node install.mjs <install|uninstall|status|check-update|upgrade> [--json] [--purge] [--legacy-ui] [--no-stop] [--force] [--target-dir <path>] [--home <path>]';

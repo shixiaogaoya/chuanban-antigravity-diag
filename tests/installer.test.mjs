@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -16,6 +17,7 @@ import {
   runInstall,
   runStatus,
   runUninstall,
+  sameFilePath,
   unpatchAntigravityConfig,
   upsertMarkerBlock
 } from '../install.mjs';
@@ -145,6 +147,30 @@ test('installs native Web UI cleanly, strips stale v1 markers & obsolete files, 
 
     runUninstall(pathsA, { purge: true });
     assert.equal(fs.existsSync(pathsA.pluginDir), false);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('executes CLI main entrypoint when invoked through a symlinked directory path', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'diag-sym-'));
+  try {
+    const repoRoot = path.resolve(process.cwd());
+    const linkRoot = path.join(tmp, 'repo-link');
+    const fakeHome = path.join(tmp, 'home');
+    fs.mkdirSync(fakeHome, { recursive: true });
+    fs.symlinkSync(repoRoot, linkRoot, process.platform === 'win32' ? 'junction' : 'dir');
+
+    const linkedInstall = path.join(linkRoot, 'install.mjs');
+    const directInstall = path.join(repoRoot, 'install.mjs');
+    assert.equal(sameFilePath(linkedInstall, directInstall), true);
+
+    const out = execFileSync(process.execPath, [linkedInstall, 'status', '--json', '--home', fakeHome], {
+      encoding: 'utf8'
+    });
+    const parsed = JSON.parse(out);
+    assert.equal(parsed.uiMode, 'native-sidecar');
+    assert.equal(parsed.pluginInstalled, false);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

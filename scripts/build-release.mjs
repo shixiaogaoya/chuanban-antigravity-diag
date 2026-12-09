@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { sameFilePath } from '../install.mjs';
 import { MIN_NODE_VERSION, REPO_URL, VERSION } from '../src/lib/version.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -108,7 +109,8 @@ export function buildReleaseBundle({
 
     execFileSync('tar', ['-czf', bundlePath, '-C', stageTmp, bundleRootName], {
       windowsHide: true,
-      stdio: 'pipe'
+      stdio: 'pipe',
+      env: { ...process.env, COPYFILE_DISABLE: '1' }
     });
 
     const buf = fs.readFileSync(bundlePath);
@@ -160,7 +162,7 @@ function parseCliFlags(argv) {
   return opts;
 }
 
-const isMain = process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));
+const isMain = sameFilePath(process.argv[1], fileURLToPath(import.meta.url));
 if (isMain) {
   const res = buildReleaseBundle(parseCliFlags(process.argv.slice(2)));
   console.log(JSON.stringify(res, null, 2));
