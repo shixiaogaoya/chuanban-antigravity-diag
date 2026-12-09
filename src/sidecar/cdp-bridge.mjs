@@ -437,9 +437,11 @@ function escapeInlineJsonLiteral(val) {
 }
 
 export class CdpDiagBridge {
-  constructor({ onRpc, onLog } = {}) {
+  constructor({ onRpc, onLog, getPortFiles, hostProbeTimeoutMs } = {}) {
     this.onRpc = onRpc;
     this.onLog = typeof onLog === 'function' ? onLog : () => {};
+    this.getPortFiles = typeof getPortFiles === 'function' ? getPortFiles : getPortFileCandidates;
+    this.hostProbeTimeoutMs = Number(hostProbeTimeoutMs) > 0 ? Number(hostProbeTimeoutMs) : 6000;
     this.sessions = new Map();
     this.skippedTargets = new Map();
     this.pollTimer = null;
@@ -521,7 +523,7 @@ export class CdpDiagBridge {
     this.polling = true;
     try {
       const ports = new Set();
-      for (const pf of getPortFileCandidates()) {
+      for (const pf of this.getPortFiles()) {
         const p = readPortFromFile(pf);
         if (p) ports.add(p);
       }
@@ -636,7 +638,7 @@ export class CdpDiagBridge {
         if (!session.hostConfirmed) {
           detachNonHost(5000);
         }
-      }, 6000);
+      }, this.hostProbeTimeoutMs);
 
       ws.addEventListener('open', async () => {
         if (this.stopped || ws.readyState !== WebSocket.OPEN) {

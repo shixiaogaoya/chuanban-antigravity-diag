@@ -1,6 +1,6 @@
 # Chuanban Antigravity Quota & Request Diagnostics (`chuanban-diag`)
 
-[![Version](https://img.shields.io/badge/version-3.0.0-3D6470.svg)](https://github.com/shixiaogaoya/chuanban-antigravity-diag)
+[![Version](https://img.shields.io/badge/version-3.0.1-3D6470.svg)](https://github.com/shixiaogaoya/chuanban-antigravity-diag)
 [![Antigravity](https://img.shields.io/badge/Antigravity-%3E%3D2.37.0%20Sidecar%20UI-2F855A.svg)](https://github.com/shixiaogaoya/chuanban-antigravity-diag)
 [![Theme Patch](https://img.shields.io/badge/theme--patch-%3E%3D6.2.0%20%7C%20Standalone-3F6E7A.svg)](https://github.com/Anarcadia/chuanban-antigravity-theme-patch)
 [![Node](https://img.shields.io/badge/node-%3E%3D22.13-339933.svg)](https://nodejs.org/)
@@ -28,9 +28,9 @@
 | 日常痛点 | 本插件提供的能力 | 界面与实现位置 |
 | :--- | :--- | :--- |
 | **不开 CDP 也能看实时配额与耗尽预测** | 免 CDP 通过官方 `agy usage --json` 读取各模型池 `5h / 周限额` 余量与储备重置券（`bankedResets`）；周限额耗尽自动锁定同池 `5h` 计时，并推算「本周已用 / 预计剩余 / 预计总额」 | 顶部「实时模型池额度」双池卡片 |
-| **掉缓存多花钱却不知道为啥掉** | 仅在同会话同模型、短间隔（≤ `300s`）、较大上下文（≥ `16K`）、非压缩重建且**确实存在失效缓存 token** 时（命中率 `< 50%` 或百分点骤降 `≥ 30%`）标红；点击行内展开 `reqId`、上下文跳变、占比与直白排障建议 | KPI 筛选卡 + 可展开请求明细行 |
+| **掉缓存多花钱却不知道为啥掉** | 仅在同会话同模型基线（支持中途切模型后按模型分桶回溯）、短间隔（≤ `300s`）、较大上下文（≥ `16K`）、非压缩重建且**确实存在失效缓存 token** 时（命中率 `< 50%` 或百分点骤降 `≥ 30%`）标红；点击行内展开 `reqId`、上下文跳变、占比与直白排障建议 | KPI 筛选卡 + 可展开请求明细行 |
 | **压缩调用与多端会话统计缺失** | 合并桌面端、`agy` CLI 与运行态 WSL2 会话库（绝不冷唤醒休眠发行版），解码 `trajectory_metadata_blob` 多跳继承父会话与项目，补齐 `step_type = 23` 压缩计价与 `/btw` 去重 | 下方三端汇总 KPI 与项目/模型筛选 |
-| **多维度排障与一键导出分享** | 支持按**项目、模型、来源、时间范围、当前会话**筛选，支持按**掉缓存多花 / 单次费用 / 命中率升序**排序，支持一键复制脱敏 Markdown 诊断报告 | 工具栏筛选器 + 「复制报告」按钮 |
+| **多维度排障与一键导出分享** | 支持按**项目、模型、来源、时间范围、当前会话**筛选，支持按**掉缓存多花 / 单次费用 / 命中率升序**排序，支持一键复制脱敏 Markdown / JSON 诊断报告 | 工具栏筛选器 + 「复制报告 / JSON」按钮 |
 | **美元计价不直观、汇率换算麻烦** | 后台 Sidecar 每 `24h` 自动拉取免 Key 公开汇率（支持系统代理与非阻塞首屏 + 手动锁定），支持一键切换 USD 与 CNY 实时换算 | 顶栏 `[ $ USD \| ¥ CNY ]` + `$1 ≈ ¥x.xx` 胶囊 |
 | **右侧栏窄空间与全屏宽屏都要好用** | 原生响应式布局：`/pane` 窄分屏下工具栏自动折行、列表紧凑排布免裁切；`/global` 全宽展示双列配额、4 列 KPI 与全宽表格 | `/pane`（右栏）与 `/global`（全宽）双视图 |
 | **手动跟踪更新太麻烦** | 对接 GitHub Releases，后台每 `24h` 静默检查；有新版时顶栏显示提示胶囊（支持「忽略此版本」），点击抽屉一键强 SHA-256 + `tar` 安全校验与免重启热更新，失败自动回滚 | 顶栏更新胶囊 / 设置抽屉 / CLI `upgrade` |

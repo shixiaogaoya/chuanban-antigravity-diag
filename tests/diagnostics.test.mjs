@@ -460,3 +460,27 @@ test('avoids false cache_drop on pure context expansion and supports cross-sourc
   );
   assert.equal(sortedCost.items[0].reqId, 'beta-1');
 });
+
+test('tracks per-model cache baseline across mid-session model switches and resets on compaction', () => {
+  const ts = 1796010000;
+  const calls = [
+    { kind: 'regular', stepIdx: 1, gIdx: 0, ts, model: 'Gemini 4 Carbon (High)', pool: 'Gemini', reqId: 'a1', inTok: 40000, cacheRead: 0, outTok: 500 },
+    { kind: 'regular', stepIdx: 2, gIdx: 1, ts: ts + 20, model: 'Gemini 4 Carbon (High)', pool: 'Gemini', reqId: 'a2', inTok: 2000, cacheRead: 38000, outTok: 400 },
+    // Interjected one-off call with Model B
+    { kind: 'regular', stepIdx: 3, gIdx: 2, ts: ts + 35, model: 'Gemini 4 Hydrogen (High)', pool: 'Gemini', reqId: 'b1', inTok: 20000, cacheRead: 0, outTok: 300 },
+    // Returning to Model A within maxIntervalSec (95s - 20s = 75s) with dropped cache -> must compare against a2, not mask as model_switch!
+    { kind: 'regular', stepIdx: 4, gIdx: 3, ts: ts + 95, model: 'Gemini 4 Carbon (High)', pool: 'Gemini', reqId: 'a3', inTok: 36000, cacheRead: 4000, outTok: 500 },
+    // Compaction clears per-model baselines
+    { kind: 'compaction', stepIdx: 5, gIdx: -1, ts: ts + 110, durSec: 12, model: 'Gemini 4 Carbon (High)', pool: 'Gemini', reqId: 'c1', inTok: 3000, cacheRead: 40000, outTok: 2000 },
+    { kind: 'regular', stepIdx: 6, gIdx: 4, ts: ts + 120, model: 'Gemini 4 Carbon (High)', pool: 'Gemini', reqId: 'a4', inTok: 25000, cacheRead: 0, outTok: 400 }
+  ];
+
+  const analyzed = analyzeConversationCalls(calls, []);
+  const byReq = Object.fromEntries(analyzed.map((x) => [x.reqId, x]));
+  assert.equal(byReq.b1.diagStatus, 'model_switch');
+  assert.equal(byReq.a3.diagStatus, 'cache_drop');
+  assert.equal(byReq.a3.deltaSec, 75);
+  assert.ok(byReq.a3.prevCacheRate > 0.9);
+  assert.ok(byReq.a3.wasteUsd > 0);
+  assert.equal(byReq.a4.diagStatus, 'post_compaction');
+});

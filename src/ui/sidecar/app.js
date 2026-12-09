@@ -8,7 +8,8 @@
     shortModelName,
     calcBarFillPct,
     classifyDropAdvice,
-    buildDiagnosticMarkdownReport
+    buildDiagnosticMarkdownReport,
+    buildDiagnosticJsonReport
   } = logic;
 
   const CURRENCY_STORAGE_KEY = 'ag-diag-currency-v1';
@@ -131,6 +132,7 @@
   let drawerDraft = null;
   let expandedRowKey = '';
   let reportCopiedUntilMs = 0;
+  let jsonCopiedUntilMs = 0;
   let reqCopiedKey = '';
   let poolBackfillAttempted = false;
   const poolWindowMap = new Map();
@@ -663,6 +665,12 @@
       const copied = Date.now() < reportCopiedUntilMs;
       copyBtn.textContent = copied ? (en ? 'Copied ✓' : '已复制 ✓') : en ? 'Copy Report' : '复制报告';
       copyBtn.title = en ? 'Copy anonymized Markdown summary' : '复制脱敏 Markdown 诊断摘要';
+    }
+    const copyJsonBtn = $('ag-diag-copy-json');
+    if (copyJsonBtn) {
+      const jsonCopied = Date.now() < jsonCopiedUntilMs;
+      copyJsonBtn.textContent = jsonCopied ? 'JSON ✓' : 'JSON';
+      copyJsonBtn.title = en ? 'Copy anonymized JSON diagnostic summary' : '复制脱敏 JSON 诊断摘要';
     }
 
     const statusLabels = {
@@ -1895,9 +1903,11 @@
       return;
     }
 
-    if (target.closest('#ag-diag-copy-report')) {
+    const copyReportTarget = target.closest('#ag-diag-copy-report, #ag-diag-copy-json');
+    if (copyReportTarget) {
+      const isJson = copyReportTarget.id === 'ag-diag-copy-json';
       const rangeLbl = queryState.pinnedWindowLabel || queryState.rangePreset || 'all';
-      const md = buildDiagnosticMarkdownReport({
+      const reportArgs = {
         summary: diagData?.summary,
         quotaResp,
         items: diagData?.items || [],
@@ -1905,10 +1915,12 @@
         fxRate: fxState?.rate || 7.25,
         rangeLabel: rangeLbl,
         en: isEn()
-      });
+      };
+      const payloadText = isJson ? buildDiagnosticJsonReport(reportArgs) : buildDiagnosticMarkdownReport(reportArgs);
       try {
-        await copyTextToClipboard(md);
-        reportCopiedUntilMs = Date.now() + 1800;
+        await copyTextToClipboard(payloadText);
+        if (isJson) jsonCopiedUntilMs = Date.now() + 1800;
+        else reportCopiedUntilMs = Date.now() + 1800;
         renderTopChrome();
         setTimeout(() => renderTopChrome(), 1850);
       } catch {}

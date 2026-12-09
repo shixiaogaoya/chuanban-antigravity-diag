@@ -16,9 +16,10 @@ const {
   shortModelName,
   calcBarFillPct,
   classifyDropAdvice,
-  buildDiagnosticMarkdownReport
+  buildDiagnosticMarkdownReport,
+  buildDiagnosticJsonReport
 } = new Function(
-  `${match[1]}\nreturn { computeQuotaPace, formatQuotaForecast, shortModelName, calcBarFillPct, classifyDropAdvice, buildDiagnosticMarkdownReport };`
+  `${match[1]}\nreturn { computeQuotaPace, formatQuotaForecast, shortModelName, calcBarFillPct, classifyDropAdvice, buildDiagnosticMarkdownReport, buildDiagnosticJsonReport };`
 )();
 
 test('computes both 5h and weekly quota pace predictions and avoids low-sample early false alarms', () => {
@@ -170,6 +171,43 @@ test('shortens model labels cleanly and generates drop advice & anonymized markd
   assert.match(md, /¥17\.50/);
   assert.match(md, /储备重置券：2 次/);
   assert.match(md, /Refactor App/);
+
+  const jsonStr = buildDiagnosticJsonReport({
+    summary: { totalCalls: 12, compactionCalls: 1, cacheDropCalls: 1, totalCostUsd: 2.5, cacheDropWasteUsd: 0.35, avgCacheRate: 0.82 },
+    quotaResp: { quota: { groups: [{ poolKey: 'Gemini', buckets: [{ window: '5h', remainingFraction: 0.9, resetSec: 1796215000 }] }], bankedResets: [{ remainingCount: 2 }] } },
+    items: [
+      {
+        title: 'Refactor App',
+        projectName: 'demo-proj',
+        projectKey: '/secret/home/user/demo-proj',
+        model: 'Gemini 4 Neon (XHigh)',
+        source: 'cli',
+        ts: 1796200000,
+        deltaSec: 65,
+        diagStatus: 'cache_drop',
+        dropHintCode: 'prefix_reset',
+        prevCacheRate: 0.9,
+        cacheRate: 0.02,
+        lostCacheTok: 40000,
+        costUsd: 0.5,
+        wasteUsd: 0.35
+      }
+    ],
+    currency: 'CNY',
+    fxRate: 7.0,
+    rangeLabel: '7d',
+    en: true
+  });
+  const parsed = JSON.parse(jsonStr);
+  assert.equal(parsed.schemaVersion, 1);
+  assert.equal(parsed.currency, 'CNY');
+  assert.equal(parsed.bankedResetsTotal, 2);
+  assert.equal(parsed.quotas[0].buckets[0].remainingPct, 90);
+  assert.equal(parsed.topCacheDrops.length, 1);
+  assert.equal(parsed.topCacheDrops[0].projectName, 'demo-proj');
+  assert.equal('projectKey' in parsed.topCacheDrops[0], false);
+  assert.equal(jsonStr.includes('/secret/home'), false);
+  assert.match(parsed.topCacheDrops[0].advice, /prefix missed cache/i);
 });
 
 test('keeps 0% depleted quota track empty while showing minimal visible bar >=1%', () => {

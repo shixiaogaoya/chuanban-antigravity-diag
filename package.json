@@ -1,6 +1,6 @@
 {
   "name": "chuanban-antigravity-diag",
-  "version": "3.0.0",
+  "version": "3.0.1",
   "description": "Zero-CDP native Antigravity Sidecar UI plugin for live quota forecast (agy usage CLI + optional CDP), per-request cache-drop diagnostics, step_type=23 compaction billing, and CNY FX.",
   "license": "MIT",
   "type": "module",

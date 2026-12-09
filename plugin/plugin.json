@@ -2,7 +2,7 @@
   "name": "chuanban-diag",
   "display_name": "Chuanban Quota & Diagnostics",
   "displayName": "Chuanban Quota & Diagnostics",
-  "version": "3.0.0",
+  "version": "3.0.1",
   "logo": "assets/logo.svg",
   "description": "Zero-CDP native Antigravity Sidecar UI plugin for live model-pool quota pace prediction (agy CLI + optional CDP), local SQLite cache-drop diagnostics, step_type=23 compaction billing, and CNY exchange rate.",
   "author": {

@@ -85,12 +85,14 @@ export function analyzeConversationCalls(
 
   const analyzed = [];
   let prevRegular = null;
+  const prevByModel = new Map();
   let prevAnyTs = 0;
   let compactionPending = false;
 
   for (const ev of timeline) {
     if (ev.type === 'compaction_marker') {
       compactionPending = true;
+      prevByModel.clear();
       if (ev.ts > 0) prevAnyTs = ev.ts;
       continue;
     }
@@ -145,11 +147,19 @@ export function analyzeConversationCalls(
         rate: cost.rate
       });
       compactionPending = true;
+      prevByModel.clear();
       if (c.ts > 0) prevAnyTs = c.ts;
       continue;
     }
 
-    const deltaSec = prevRegular && prevRegular.ts > 0 && c.ts >= prevRegular.ts ? c.ts - prevRegular.ts : null;
+    const prevSameModel = prevByModel.get(c.model) || null;
+    const baseline = prevRegular && prevRegular.model === c.model ? prevRegular : prevSameModel;
+    const deltaSec =
+      baseline && baseline.ts > 0 && c.ts >= baseline.ts
+        ? c.ts - baseline.ts
+        : prevRegular && prevRegular.ts > 0 && c.ts >= prevRegular.ts
+          ? c.ts - prevRegular.ts
+          : null;
     let diagStatus = 'normal';
     let diagReason = '';
     let dropHintCode = '';
@@ -162,7 +172,7 @@ export function analyzeConversationCalls(
       compactionPending = false;
     } else if (!prevRegular) {
       diagStatus = 'cold_start';
-    } else if (prevRegular.model !== c.model) {
+    } else if (!baseline) {
       diagStatus = 'model_switch';
     } else if (
       deltaSec !== null &&
@@ -172,21 +182,21 @@ export function analyzeConversationCalls(
     ) {
       const lowHit = cacheRate < minCacheRate;
       const sharpDrop =
-        prevRegular.cacheRate !== null && prevRegular.cacheRate - cacheRate >= maxDropPct;
+        baseline.cacheRate !== null && baseline.cacheRate - cacheRate >= maxDropPct;
       if (lowHit || sharpDrop) {
-        const expectedCacheBaseline = Math.min(prevRegular.ctxTok, ctxTok);
+        const expectedCacheBaseline = Math.min(baseline.ctxTok, ctxTok);
         const candLostCacheTok = Math.min(inTok, Math.max(0, expectedCacheBaseline - cacheRead));
         if (candLostCacheTok > 0) {
           diagStatus = 'cache_drop';
           diagReason = lowHit && sharpDrop ? 'low_and_drop' : sharpDrop ? 'sharp_drop' : 'low_hit';
-          prevCacheRate = prevRegular.cacheRate;
+          prevCacheRate = baseline.cacheRate;
           lostCacheTok = candLostCacheTok;
           wasteUsd = estimateCacheWasteUsd(lostCacheTok, cost.rate);
           if (deltaSec >= Math.max(180, Math.round(maxIntervalSec * 0.75))) {
             dropHintCode = 'near_ttl';
           } else if (cacheRead === 0 || cacheRate < 0.05) {
             dropHintCode = 'prefix_reset';
-          } else if (prevRegular.ctxTok > 0 && Math.abs(ctxTok - prevRegular.ctxTok) / prevRegular.ctxTok >= 0.25) {
+          } else if (baseline.ctxTok > 0 && Math.abs(ctxTok - baseline.ctxTok) / baseline.ctxTok >= 0.25) {
             dropHintCode = 'ctx_shift';
           } else {
             dropHintCode = 'partial_invalidation';
@@ -214,7 +224,7 @@ export function analyzeConversationCalls(
       ctxTok,
       ctxLimitTok,
       ctxUtilPct,
-      prevCtxTok: prevRegular ? prevRegular.ctxTok : null,
+      prevCtxTok: baseline ? baseline.ctxTok : prevRegular ? prevRegular.ctxTok : null,
       totalTok,
       cacheRate,
       deltaSec,
@@ -233,6 +243,7 @@ export function analyzeConversationCalls(
     };
     analyzed.push(item);
     prevRegular = item;
+    prevByModel.set(c.model, item);
     if (c.ts > 0) prevAnyTs = c.ts;
   }
 

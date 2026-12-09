@@ -420,6 +420,69 @@
 
     return lines.join('\n');
   }
+
+  function buildDiagnosticJsonReport({
+    summary,
+    quotaResp = null,
+    items = [],
+    currency = 'USD',
+    fxRate = 7.25,
+    rangeLabel = '',
+    en = false
+  } = {}) {
+    const groups = (quotaResp?.quota?.groups || []).map((g) => ({
+      pool: g.poolKey || g.displayName || '',
+      displayName: g.displayName || g.poolKey || '',
+      buckets: (g.buckets || [])
+        .filter((b) => b && b.remainingFraction !== null && b.remainingFraction !== undefined)
+        .map((b) => ({
+          window: b.window || b.name || 'quota',
+          remainingFraction: b.remainingFraction,
+          remainingPct: Math.round(Number(b.remainingFraction) * 100),
+          resetSec: Number(b.resetSec) || 0
+        }))
+    }));
+    const banked = quotaResp?.quota?.bankedResets || [];
+    const bankedResetsTotal = banked.reduce((acc, r) => acc + (Number(r?.remainingCount) || 0), 0);
+
+    const topCacheDrops = (Array.isArray(items) ? items : [])
+      .filter((it) => it && it.diagStatus === 'cache_drop')
+      .sort((a, b) => (b.wasteUsd || 0) - (a.wasteUsd || 0))
+      .slice(0, 10)
+      .map((d) => ({
+        title: String(d.title || d.cid || 'session')
+          .replace(/[\r\n]+/g, ' ')
+          .slice(0, 60),
+        projectName: String(d.projectName || ''),
+        model: String(d.model || ''),
+        source: String(d.source || 'desktop'),
+        ts: Number(d.ts) || 0,
+        deltaSec: d.deltaSec ?? null,
+        prevCacheRate: d.prevCacheRate ?? null,
+        cacheRate: d.cacheRate ?? null,
+        lostCacheTok: Number(d.lostCacheTok) || 0,
+        costUsd: Number(d.costUsd) || 0,
+        wasteUsd: Number(d.wasteUsd) || 0,
+        dropHintCode: String(d.dropHintCode || ''),
+        advice: classifyDropAdvice(d, en)
+      }));
+
+    return JSON.stringify(
+      {
+        schemaVersion: 1,
+        generatedAt: new Date().toISOString(),
+        range: rangeLabel || 'all',
+        currency: currency === 'CNY' ? 'CNY' : 'USD',
+        fxRate: Number(fxRate) || 7.25,
+        summary: summary || {},
+        quotas: groups,
+        bankedResetsTotal,
+        topCacheDrops
+      },
+      null,
+      2
+    );
+  }
   /* DIAG_PURE_LOGIC_END */
 
   if (rootScope && typeof rootScope === 'object') {
@@ -430,7 +493,8 @@
       shortModelName,
       calcBarFillPct,
       classifyDropAdvice,
-      buildDiagnosticMarkdownReport
+      buildDiagnosticMarkdownReport,
+      buildDiagnosticJsonReport
     };
   }
 })(typeof globalThis !== 'undefined' ? globalThis : window);
