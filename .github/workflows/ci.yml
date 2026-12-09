@@ -22,7 +22,11 @@ concurrency:
 
 jobs:
   verify:
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -39,3 +43,34 @@ jobs:
 
       - name: Verify release bundle build
         run: node scripts/build-release.mjs --out-dir dist-release
+
+      - name: Smoke test extracted release bundle install/status/uninstall
+        run: |
+          node --input-type=module -e "
+            import assert from 'node:assert/strict';
+            import { execFileSync } from 'node:child_process';
+            import fs from 'node:fs';
+            import os from 'node:os';
+            import path from 'node:path';
+            const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'diag-ci-smoke-'));
+            try {
+              const relDir = path.resolve('dist-release');
+              const tgz = fs.readdirSync(relDir).find((f) => /^chuanban-diag-.*\.tar\.gz$/.test(f));
+              assert.ok(tgz, 'release archive must exist');
+              const extDir = path.join(tmp, 'extract');
+              const fakeHome = path.join(tmp, 'home');
+              fs.mkdirSync(extDir, { recursive: true });
+              fs.mkdirSync(fakeHome, { recursive: true });
+              execFileSync('tar', ['-xzf', path.join(relDir, tgz), '-C', extDir], { stdio: 'inherit' });
+              const instScript = path.join(extDir, 'chuanban-diag', 'install.mjs');
+              const instOut = JSON.parse(execFileSync(process.execPath, [instScript, 'install', '--json', '--no-stop', '--home', fakeHome], { encoding: 'utf8' }));
+              assert.equal(instOut.ok, true);
+              const stOut = JSON.parse(execFileSync(process.execPath, [instScript, 'status', '--json', '--home', fakeHome], { encoding: 'utf8' }));
+              assert.equal(stOut.pluginInstalled, true);
+              assert.equal(stOut.webUiInstalled, true);
+              const unOut = JSON.parse(execFileSync(process.execPath, [instScript, 'uninstall', '--json', '--purge', '--home', fakeHome], { encoding: 'utf8' }));
+              assert.equal(unOut.ok, true);
+            } finally {
+              fs.rmSync(tmp, { recursive: true, force: true });
+            }
+          "

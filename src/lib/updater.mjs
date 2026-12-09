@@ -1,10 +1,12 @@
-import { execFile } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { atomicWriteJson } from './config.mjs';
+import { execFileAsync, parseWindowsProxyServer, resolveProxyUrl } from './net-proxy.mjs';
 import { MIN_NODE_VERSION, REPO_NAME, REPO_OWNER, REPO_URL, VERSION } from './version.mjs';
+
+export { parseWindowsProxyServer, resolveProxyUrl };
 
 export const UPDATE_CHECK_INTERVAL_MS = 24 * 60 * 60 * 1000;
 export const UPDATE_ERROR_BACKOFF_MS = 60 * 60 * 1000;
@@ -102,99 +104,25 @@ export function isAllowedUpdateUrl(urlStr, { allowLoopbackOrigin = '' } = {}) {
   return false;
 }
 
-export function parseWindowsProxyServer(raw) {
-  const txt = String(raw || '').trim();
-  if (!txt) return '';
-  if (!txt.includes('=')) {
-    if (/^socks=/i.test(txt)) return '';
-    return /^https?:\/\//i.test(txt) ? txt : `http://${txt}`;
-  }
-  const map = new Map();
-  for (const part of txt.split(';')) {
-    const idx = part.indexOf('=');
-    if (idx <= 0) continue;
-    const proto = part.slice(0, idx).trim().toLowerCase();
-    const hostPort = part.slice(idx + 1).trim();
-    if (hostPort) map.set(proto, hostPort);
-  }
-  const chosen = map.get('https') || map.get('http') || '';
-  if (!chosen) return '';
-  return /^https?:\/\//i.test(chosen) ? chosen : `http://${chosen}`;
-}
-
-const PROXY_CACHE_TTL_MS = 60 * 1000;
-let cachedRegProxy = '';
-let cachedRegProxyAtMs = 0;
-
-function execFileAsync(bin, args, opts = {}) {
-  const { signal, ...restOpts } = opts;
-  return new Promise((resolve) => {
-    if (signal?.aborted) {
-      resolve({ ok: false, aborted: true, code: 'ABORT_ERR', stdout: '', stderr: '' });
-      return;
+async function fetchWithSafeRedirects(urlStr, opts = {}, { allowLoopbackOrigin = '', maxRedirects = 5 } = {}) {
+  let currentUrl = urlStr;
+  for (let hop = 0; hop <= maxRedirects; hop += 1) {
+    if (!isAllowedUpdateUrl(currentUrl, { allowLoopbackOrigin })) {
+      throw Object.assign(new Error('blocked_redirect_url'), { code: 'BLOCKED_URL' });
     }
-    execFile(
-      bin,
-      args,
-      {
-        encoding: 'utf8',
-        windowsHide: true,
-        maxBuffer: 1024 * 1024,
-        timeout: 10000,
-        ...(signal ? { signal } : {}),
-        ...restOpts
-      },
-      (err, stdout, stderr) => {
-        const aborted = Boolean(
-          signal?.aborted || (err && (err.name === 'AbortError' || err.code === 'ABORT_ERR'))
-        );
-        resolve({
-          ok: !err,
-          aborted,
-          code: aborted ? 'ABORT_ERR' : err ? (typeof err.code === 'number' ? err.code : String(err.code || 'ERR')) : 0,
-          stdout: String(stdout || ''),
-          stderr: String(stderr || '')
-        });
-      }
-    );
-  });
-}
-
-export async function resolveProxyUrl() {
-  const envProxy =
-    process.env.HTTPS_PROXY ||
-    process.env.https_proxy ||
-    process.env.HTTP_PROXY ||
-    process.env.http_proxy ||
-    process.env.ALL_PROXY ||
-    process.env.all_proxy ||
-    '';
-  if (String(envProxy).trim()) {
-    return String(envProxy).trim();
-  }
-  if (process.platform !== 'win32') return '';
-  const now = Date.now();
-  if (cachedRegProxyAtMs > 0 && now - cachedRegProxyAtMs < PROXY_CACHE_TTL_MS) {
-    return cachedRegProxy;
-  }
-  const r = await execFileAsync(
-    'reg',
-    ['query', 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings'],
-    { timeout: 2500 }
-  );
-  let resolved = '';
-  if (r.ok && r.stdout) {
-    const enabledMatch = r.stdout.match(/ProxyEnable[ \t]+REG_DWORD[ \t]+0x([0-9a-f]+)/i);
-    if (enabledMatch && parseInt(enabledMatch[1], 16) === 1) {
-      const serverMatch = r.stdout.match(/ProxyServer[ \t]+REG_SZ[ \t]*([^\r\n]*)/i);
-      if (serverMatch && serverMatch[1]) {
-        resolved = parseWindowsProxyServer(serverMatch[1]);
-      }
+    const res = await fetch(currentUrl, { ...opts, redirect: 'manual' });
+    if (res.status >= 300 && res.status < 400) {
+      const loc = res.headers.get('location');
+      try {
+        await res.body?.cancel();
+      } catch {}
+      if (!loc) return res;
+      currentUrl = new URL(loc, currentUrl).toString();
+      continue;
     }
+    return res;
   }
-  cachedRegProxy = resolved;
-  cachedRegProxyAtMs = Date.now();
-  return resolved;
+  throw Object.assign(new Error('too_many_redirects'), { code: 'TOO_MANY_REDIRECTS' });
 }
 
 export async function fetchTextWithProxy(urlStr, { timeoutMs = 5500, allowLoopbackOrigin = '', signal = null } = {}) {
@@ -224,6 +152,9 @@ export async function fetchTextWithProxy(urlStr, { timeoutMs = 5500, allowLoopba
     '-w',
     '\n__HTTP_CODE__:%{http_code}'
   ];
+  if (!isLoopback) {
+    args.push('--proto', '=https');
+  }
   if (new URL(urlStr).hostname === 'api.github.com') {
     args.push('-H', 'Accept: application/vnd.github+json');
   }
@@ -255,14 +186,17 @@ export async function fetchTextWithProxy(urlStr, { timeoutMs = 5500, allowLoopba
     const reqSignal = signal
       ? AbortSignal.any([AbortSignal.timeout(timeoutMs), signal])
       : AbortSignal.timeout(timeoutMs);
-    const res = await fetch(urlStr, {
-      redirect: 'follow',
-      headers: {
-        'User-Agent': `chuanban-diag/${VERSION}`,
-        ...(new URL(urlStr).hostname === 'api.github.com' ? { Accept: 'application/vnd.github+json' } : {})
+    const res = await fetchWithSafeRedirects(
+      urlStr,
+      {
+        headers: {
+          'User-Agent': `chuanban-diag/${VERSION}`,
+          ...(new URL(urlStr).hostname === 'api.github.com' ? { Accept: 'application/vnd.github+json' } : {})
+        },
+        signal: reqSignal
       },
-      signal: reqSignal
-    });
+      { allowLoopbackOrigin }
+    );
     const text = await res.text();
     if (!res.ok) return { ok: false, aborted: false, status: res.status, text, error: `HTTP ${res.status}` };
     if (Buffer.byteLength(text, 'utf8') > 524288) {
@@ -279,10 +213,12 @@ export async function downloadFileWithProxy(urlStr, destPath, { timeoutMs = 4500
   if (!isAllowedUpdateUrl(urlStr, { allowLoopbackOrigin })) {
     return { ok: false, error: 'blocked_download_url' };
   }
+  const deadlineMs = Date.now() + timeoutMs;
   const isLoopback = isLoopbackOriginUrl(urlStr);
   const proxyUrl = isLoopback ? '' : await resolveProxyUrl();
   const curlBin = process.platform === 'win32' ? 'curl.exe' : 'curl';
-  const maxTimeSec = Math.max(10, Math.ceil(timeoutMs / 1000));
+  const curlBudgetMs = Math.max(5000, Math.min(25000, deadlineMs - Date.now()));
+  const maxTimeSec = Math.max(5, Math.ceil(curlBudgetMs / 1000));
   const args = [
     '-fsSL',
     '--connect-timeout',
@@ -296,11 +232,14 @@ export async function downloadFileWithProxy(urlStr, destPath, { timeoutMs = 4500
     '-o',
     destPath
   ];
+  if (!isLoopback) {
+    args.push('--proto', '=https');
+  }
   if (isLoopback) args.push('--noproxy', '*');
   else if (proxyUrl) args.push('--proxy', proxyUrl);
   args.push(urlStr);
 
-  const cr = await execFileAsync(curlBin, args, { timeout: timeoutMs + 3000 });
+  const cr = await execFileAsync(curlBin, args, { timeout: curlBudgetMs + 2000 });
   if (cr.ok && fs.existsSync(destPath)) {
     const st = fs.statSync(destPath);
     if (st.size > 0 && st.size <= MAX_BUNDLE_BYTES) {
@@ -311,21 +250,74 @@ export async function downloadFileWithProxy(urlStr, destPath, { timeoutMs = 4500
     return { ok: false, error: cr.stderr.trim() || `download_failed_${cr.code}` };
   }
 
+  const remainingMs = deadlineMs - Date.now();
+  if (remainingMs < 1500) {
+    return { ok: false, error: cr.stderr.trim() || 'download_timeout' };
+  }
+
+  let fd = null;
+  let reader = null;
   try {
-    const res = await fetch(urlStr, {
-      redirect: 'follow',
-      headers: { 'User-Agent': `chuanban-diag/${VERSION}` },
-      signal: AbortSignal.timeout(timeoutMs)
-    });
+    const res = await fetchWithSafeRedirects(
+      urlStr,
+      {
+        headers: { 'User-Agent': `chuanban-diag/${VERSION}` },
+        signal: AbortSignal.timeout(remainingMs)
+      },
+      { allowLoopbackOrigin }
+    );
     if (!res.ok) return { ok: false, error: `HTTP ${res.status}` };
-    const ab = await res.arrayBuffer();
-    if (ab.byteLength === 0 || ab.byteLength > MAX_BUNDLE_BYTES) {
+    const contentLen = Number(res.headers.get('content-length') || 0);
+    if (contentLen > MAX_BUNDLE_BYTES) {
+      try {
+        await res.body?.cancel();
+      } catch {}
       return { ok: false, error: 'invalid_bundle_size' };
     }
-    fs.writeFileSync(destPath, Buffer.from(ab));
-    return { ok: true, bytes: ab.byteLength, error: '' };
+    if (!res.body) {
+      return { ok: false, error: 'empty_response_body' };
+    }
+    fd = fs.openSync(destPath, 'w');
+    reader = res.body.getReader();
+    let totalBytes = 0;
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value || value.byteLength === 0) continue;
+      totalBytes += value.byteLength;
+      if (totalBytes > MAX_BUNDLE_BYTES) {
+        try {
+          await reader.cancel();
+        } catch {}
+        fs.closeSync(fd);
+        fd = null;
+        try {
+          if (fs.existsSync(destPath)) fs.unlinkSync(destPath);
+        } catch {}
+        return { ok: false, error: 'invalid_bundle_size' };
+      }
+      fs.writeSync(fd, value);
+    }
+    fs.closeSync(fd);
+    fd = null;
+    if (totalBytes === 0) {
+      try {
+        if (fs.existsSync(destPath)) fs.unlinkSync(destPath);
+      } catch {}
+      return { ok: false, error: 'invalid_bundle_size' };
+    }
+    return { ok: true, bytes: totalBytes, error: '' };
   } catch (err) {
     return { ok: false, error: err?.message || String(err) };
+  } finally {
+    try {
+      reader?.releaseLock();
+    } catch {}
+    if (fd !== null) {
+      try {
+        fs.closeSync(fd);
+      } catch {}
+    }
   }
 }
 
@@ -459,8 +451,12 @@ function parseLatestJsonChannel(res, allowLoopbackOrigin) {
     const j = JSON.parse(res.text);
     const ver = String(j?.version || j?.tag || '').replace(/^v/i, '').trim();
     const bUrl = String(j?.bundleUrl || '').trim();
+    const sha256 = parseSha256Text(j?.sha256 || '');
     if (!ver || !bUrl || !isAllowedUpdateUrl(bUrl, { allowLoopbackOrigin })) {
       return { candidate: null, err: 'invalid_latest_json', is404: false };
+    }
+    if (!sha256) {
+      return { candidate: null, err: 'missing_sha256', is404: false };
     }
     const relUrl =
       j?.releaseUrl && isAllowedUpdateUrl(j.releaseUrl, { allowLoopbackOrigin })
@@ -474,7 +470,7 @@ function parseLatestJsonChannel(res, allowLoopbackOrigin) {
         minNodeVersion: String(j?.minNodeVersion || MIN_NODE_VERSION),
         bundleFile: String(j?.bundleFile || `chuanban-diag-v${ver}.tar.gz`),
         bundleUrl: bUrl,
-        sha256: parseSha256Text(j?.sha256 || ''),
+        sha256,
         bundleBytes: Number(j?.bundleBytes) || 0,
         releaseUrl: relUrl,
         changelog: normalizeChangelog(j?.changelog),
@@ -627,7 +623,7 @@ export async function checkForUpdate({
             }
             return;
           }
-          if (r2.candidate && !r1 && !graceTimer && r2.candidate.sha256) {
+          if (r2.candidate && !r1 && !graceTimer && (r2.candidate.sha256 || r2.shaUrl)) {
             graceTimer = setTimeout(() => {
               ch1Ac.abort();
               finish({ r1, r2 });
@@ -712,6 +708,29 @@ export async function checkForUpdate({
   return { ok: false, cached: false, ...readUpdateStatus({ dataDir, currentVersion, config }) };
 }
 
+function isSafeArchiveEntry(entry) {
+  const s = String(entry || '').trim();
+  if (!s) return true;
+  if (s.startsWith('/') || s.startsWith('\\') || /^[A-Za-z]:/.test(s)) return false;
+  const parts = s.split(/[\\/]/);
+  return !parts.includes('..');
+}
+
+function findUnsafeExtractedEntry(dir) {
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name);
+    const st = fs.lstatSync(full);
+    if (st.isSymbolicLink() || (!st.isDirectory() && !st.isFile())) {
+      return full;
+    }
+    if (st.isDirectory()) {
+      const hit = findUnsafeExtractedEntry(full);
+      if (hit) return hit;
+    }
+  }
+  return '';
+}
+
 function findExtractedPackageRoot(extractDir) {
   const hasFiles = (dir) =>
     fs.existsSync(path.join(dir, 'install.mjs')) &&
@@ -790,6 +809,13 @@ export async function performUpgrade({
       return { ok: false, upgraded: false, reason: 'blocked_url', error: 'blocked_download_url' };
     }
 
+    const expectedSha = /^[0-9a-f]{64}$/i.test(String(chk.sha256 || '')) ? String(chk.sha256).toLowerCase() : '';
+    if (!expectedSha) {
+      const err = 'missing_sha256';
+      atomicWriteJson(lastResultFile, { ok: false, fromVersion: currentVersion, toVersion: chk.latestVersion, upgradedAt: new Date().toISOString(), error: err });
+      return { ok: false, upgraded: false, reason: 'missing_sha256', error: err };
+    }
+
     workTmp = fs.mkdtempSync(path.join(os.tmpdir(), 'chuanban-diag-upg-'));
     const archivePath = path.join(workTmp, 'bundle.tar.gz');
     const extractDir = path.join(workTmp, 'extract');
@@ -801,13 +827,19 @@ export async function performUpgrade({
       return { ok: false, upgraded: false, reason: 'download_failed', error: dl.error || 'download_failed' };
     }
 
-    if (chk.sha256) {
-      const actualSha = crypto.createHash('sha256').update(fs.readFileSync(archivePath)).digest('hex').toLowerCase();
-      if (actualSha !== chk.sha256.toLowerCase()) {
-        const err = 'sha256_mismatch';
-        atomicWriteJson(lastResultFile, { ok: false, fromVersion: currentVersion, toVersion: chk.latestVersion, upgradedAt: new Date().toISOString(), error: err });
-        return { ok: false, upgraded: false, reason: 'sha256_mismatch', error: err };
-      }
+    const actualSha = crypto.createHash('sha256').update(fs.readFileSync(archivePath)).digest('hex').toLowerCase();
+    if (actualSha !== expectedSha) {
+      const err = 'sha256_mismatch';
+      atomicWriteJson(lastResultFile, { ok: false, fromVersion: currentVersion, toVersion: chk.latestVersion, upgradedAt: new Date().toISOString(), error: err });
+      return { ok: false, upgraded: false, reason: 'sha256_mismatch', error: err };
+    }
+
+    const listRes = await execFileAsync('tar', ['-tzf', archivePath], { timeout: 15000 });
+    const entries = listRes.ok ? listRes.stdout.split(/\r?\n/).filter((l) => l.trim().length > 0) : [];
+    if (!listRes.ok || entries.length === 0 || entries.some((e) => !isSafeArchiveEntry(e))) {
+      const err = 'unsafe_tar_entry';
+      atomicWriteJson(lastResultFile, { ok: false, fromVersion: currentVersion, toVersion: chk.latestVersion, upgradedAt: new Date().toISOString(), error: err });
+      return { ok: false, upgraded: false, reason: 'unsafe_archive', error: err };
     }
 
     const tarRes = await execFileAsync('tar', ['-xzf', archivePath, '-C', extractDir], { timeout: 25000 });
@@ -815,6 +847,12 @@ export async function performUpgrade({
       const err = 'tar_extract_failed';
       atomicWriteJson(lastResultFile, { ok: false, fromVersion: currentVersion, toVersion: chk.latestVersion, upgradedAt: new Date().toISOString(), error: err });
       return { ok: false, upgraded: false, reason: 'extract_failed', error: err };
+    }
+
+    if (findUnsafeExtractedEntry(extractDir)) {
+      const err = 'unsafe_tar_symlink';
+      atomicWriteJson(lastResultFile, { ok: false, fromVersion: currentVersion, toVersion: chk.latestVersion, upgradedAt: new Date().toISOString(), error: err });
+      return { ok: false, upgraded: false, reason: 'unsafe_archive', error: err };
     }
 
     const pkgRoot = findExtractedPackageRoot(extractDir);
@@ -832,7 +870,7 @@ export async function performUpgrade({
     }
 
     if (fs.existsSync(pluginDir)) {
-      backupDir = `${pluginDir}.bak-${crypto.randomUUID()}`;
+      backupDir = path.join(workTmp, 'backup-prev-plugin');
       fs.cpSync(pluginDir, backupDir, { recursive: true });
     }
 
@@ -856,6 +894,9 @@ export async function performUpgrade({
     if (!inst.ok || !installOutput?.ok) {
       if (backupDir && fs.existsSync(backupDir)) {
         try {
+          if (fs.existsSync(pluginDir)) {
+            fs.rmSync(pluginDir, { recursive: true, force: true });
+          }
           fs.cpSync(backupDir, pluginDir, { recursive: true, force: true });
         } catch {}
       }

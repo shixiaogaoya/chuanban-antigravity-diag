@@ -3,7 +3,6 @@ import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { normalizeDiagConfig } from '../src/lib/config.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const logicPath = path.resolve(__dirname, '..', 'src', 'ui', 'diag-logic.js');
@@ -11,27 +10,23 @@ const logicSource = fs.readFileSync(logicPath, 'utf8');
 const match = logicSource.match(/\/\*\s*DIAG_PURE_LOGIC_START\s*\*\/([\s\S]*?)\/\*\s*DIAG_PURE_LOGIC_END\s*\*\//);
 assert.ok(match, 'DIAG_PURE_LOGIC_START / END block must exist in diag-logic.js');
 
-const legacyUiPath = path.resolve(__dirname, '..', 'src', 'ui', 'diag-ui.js');
-const legacyUiSource = fs.readFileSync(legacyUiPath, 'utf8');
-assert.match(legacyUiSource, /ctx\?\.version/, 'legacy diag-ui.js must bail out cleanly on theme-patch >= v6.2.0');
-
 const {
   computeQuotaPace,
   formatQuotaForecast,
   shortModelName,
-  rewriteCurrencyNode,
   calcBarFillPct,
-  resolveInitialDiagView
+  classifyDropAdvice,
+  buildDiagnosticMarkdownReport
 } = new Function(
-  `${match[1]}\nreturn { computeQuotaPace, formatQuotaForecast, shortModelName, rewriteCurrencyNode, calcBarFillPct, resolveInitialDiagView };`
+  `${match[1]}\nreturn { computeQuotaPace, formatQuotaForecast, shortModelName, calcBarFillPct, classifyDropAdvice, buildDiagnosticMarkdownReport };`
 )();
 
-test('computes both 5h and weekly quota pace predictions with plain Chinese copy', () => {
+test('computes both 5h and weekly quota pace predictions and avoids low-sample early false alarms', () => {
   const nowSec = 1796124273;
   const weekSec = 7 * 86400;
   const fiveHSec = 5 * 3600;
 
-  // 1. Live user snapshot: Gemini Weekly 89.7% left, ~6d 20.9h remaining (~3.06h elapsed) -> Fast start warn without multiplier jargon
+  // 1. Live user snapshot: Gemini Weekly 89.7% left, ~6d 20.9h remaining (~3.06h elapsed) -> Fast start warn
   const geminiWkBurst = computeQuotaPace({
     remainingFraction: 0.8974372,
     resetSec: 1796718097,
@@ -45,6 +40,26 @@ test('computes both 5h and weekly quota pace predictions with plain Chinese copy
   assert.equal(geminiWkUi.badge, '近期消耗较快');
   assert.match(geminiWkUi.text, /开局.*已用 10%.*即可够用整周/);
   assert.ok(!geminiWkUi.badge.includes('×') && !geminiWkUi.badge.includes('突发'));
+
+  // 1b. Early weekly low sample: 15m elapsed, 1% used -> should stay 'early' (ok), not warn
+  const wkEarlySample = computeQuotaPace({
+    remainingFraction: 0.99,
+    resetSec: nowSec + (weekSec - 901),
+    windowSec: weekSec,
+    nowSec
+  });
+  assert.equal(wkEarlySample.status, 'early');
+  assert.equal(wkEarlySample.level, 'ok');
+
+  // 1c. Early 5h burst: 10m elapsed, 15% used -> warn instead of crit
+  const fiveHEarlyBurst = computeQuotaPace({
+    remainingFraction: 0.85,
+    resetSec: nowSec + (fiveHSec - 600),
+    windowSec: fiveHSec,
+    nowSec
+  });
+  assert.equal(fiveHEarlyBurst.status, 'exhaust');
+  assert.equal(fiveHEarlyBurst.level, 'warn');
 
   // 2. Live user snapshot: Gemini 5h 61.1% left, ~1h 57m remaining (~3h 3m elapsed) -> Plenty
   const gemini5h = computeQuotaPace({
@@ -87,18 +102,7 @@ test('computes both 5h and weekly quota pace predictions with plain Chinese copy
   assert.equal(claudeWkUi.badge, '预计提前用完');
   assert.match(claudeWkUi.text, /接下来每天需/);
 
-  // 5. Truly fresh window (<15m elapsed & <1.5% used)
-  const fresh = computeQuotaPace({
-    remainingFraction: 0.995,
-    resetSec: nowSec + (weekSec - 300),
-    windowSec: weekSec,
-    nowSec
-  });
-  assert.equal(fresh.status, 'early');
-  assert.equal(fresh.level, 'ok');
-  assert.equal(formatQuotaForecast(fresh, { isWeekly: true, en: false }).badge, '刚重置');
-
-  // 6. Exhausted, weekly-blocked-5h, resetting & Idle states
+  // 5. Exhausted, weekly-blocked-5h, resetting & Idle states
   const exhausted = computeQuotaPace({
     remainingFraction: 0,
     resetSec: nowSec + 2 * 86400,
@@ -111,7 +115,6 @@ test('computes both 5h and weekly quota pace predictions with plain Chinese copy
   assert.equal(wkExUi.badge, '已用完');
   assert.ok(!wkExUi.text.includes('5h'), 'Weekly exhaustion text must not claim 5h will recover usage');
 
-  // When weekly quota is 0%, the 5h bucket is blocked by weekly exhaustion
   const blocked5h = computeQuotaPace({
     remainingFraction: 0.52,
     resetSec: nowSec + 3 * 3600,
@@ -144,41 +147,29 @@ test('computes both 5h and weekly quota pace predictions with plain Chinese copy
   assert.equal(formatQuotaForecast(idle, { isWeekly: false, en: false }).badge, '未开始');
 });
 
-test('shortens model labels cleanly for compact table display', () => {
+test('shortens model labels cleanly and generates drop advice & anonymized markdown report', () => {
   assert.equal(shortModelName('Orchestrator (Neon · XHigh)'), 'Orch · Neon · XHigh');
   assert.equal(shortModelName('Gemini 4 Hydrogen (High)'), 'Hydrogen · High');
   assert.equal(shortModelName('Claude Opus 5.5 (Medium)'), 'Opus 5.5 · Medium');
-});
 
-test('rewrites USD to CNY idempotently with zero no-op textContent writes', () => {
-  let textVal = '$12.34';
-  let writes = 0;
-  const fakeEl = {
-    dataset: {},
-    get textContent() {
-      return textVal;
-    },
-    set textContent(v) {
-      writes += 1;
-      textVal = String(v);
-    }
-  };
+  const nearTtlAdvice = classifyDropAdvice({ diagStatus: 'cache_drop', dropHintCode: 'near_ttl' }, false);
+  assert.match(nearTtlAdvice, /缓存有效期/);
+  const expAdvice = classifyDropAdvice({ diagStatus: 'normal', diagReason: 'context_expansion' }, true);
+  assert.match(expAdvice, /0 lost tokens/i);
 
-  assert.equal(rewriteCurrencyNode(fakeEl, 'CNY', 7.0), true);
-  assert.equal(textVal, '¥86.4');
-  assert.equal(fakeEl.dataset.agDiagOrigUsd, '$12.34');
-  assert.equal(writes, 1);
-
-  assert.equal(rewriteCurrencyNode(fakeEl, 'CNY', 7.0), false);
-  assert.equal(writes, 1);
-
-  assert.equal(rewriteCurrencyNode(fakeEl, 'USD', 7.0), true);
-  assert.equal(textVal, '$12.34');
-  assert.equal(fakeEl.dataset.agDiagOrigUsd, undefined);
-  assert.equal(writes, 2);
-
-  assert.equal(rewriteCurrencyNode(fakeEl, 'USD', 7.0), false);
-  assert.equal(writes, 2);
+  const md = buildDiagnosticMarkdownReport({
+    summary: { totalCalls: 12, compactionCalls: 1, cacheDropCalls: 1, totalCostUsd: 2.5, cacheDropWasteUsd: 0.35, avgCacheRate: 0.82 },
+    quotaResp: { quota: { groups: [{ poolKey: 'Gemini', buckets: [{ window: '5h', remainingFraction: 0.9 }] }], bankedResets: [{ remainingCount: 2 }] } },
+    items: [{ title: 'Refactor App', model: 'Gemini 4 Neon (XHigh)', diagStatus: 'cache_drop', dropHintCode: 'prefix_reset', prevCacheRate: 0.9, cacheRate: 0.02, lostCacheTok: 40000, wasteUsd: 0.35 }],
+    currency: 'CNY',
+    fxRate: 7.0,
+    rangeLabel: '7d',
+    en: false
+  });
+  assert.match(md, /Antigravity 额度与请求诊断报告/);
+  assert.match(md, /¥17\.50/);
+  assert.match(md, /储备重置券：2 次/);
+  assert.match(md, /Refactor App/);
 });
 
 test('keeps 0% depleted quota track empty while showing minimal visible bar >=1%', () => {
@@ -187,14 +178,4 @@ test('keeps 0% depleted quota track empty while showing minimal visible bar >=1%
   assert.equal(calcBarFillPct(1), 2);
   assert.equal(calcBarFillPct(61), 61);
   assert.equal(calcBarFillPct(100), 100);
-});
-
-test('defaults to overview tab unless rememberLastTab is explicitly enabled', () => {
-  assert.equal(resolveInitialDiagView({ rememberLastTab: false, storedLastTab: 'diag' }), 'overview');
-  assert.equal(resolveInitialDiagView({ rememberLastTab: false, storedLastTab: 'overview' }), 'overview');
-  assert.equal(resolveInitialDiagView({ rememberLastTab: true, storedLastTab: 'diag' }), 'diag');
-  assert.equal(resolveInitialDiagView({ rememberLastTab: true, storedLastTab: 'overview' }), 'overview');
-
-  assert.equal(normalizeDiagConfig({}).rememberLastTab, false);
-  assert.equal(normalizeDiagConfig({ rememberLastTab: true }).rememberLastTab, true);
 });

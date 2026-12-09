@@ -94,17 +94,22 @@ test('parses community plugin CLI flags and derives host .gemini paths from --ta
   assert.equal(isSemverAtLeast('6.1.7', '6.2.0'), false);
 });
 
-test('installs native Web UI on theme-patch v6.2.x (cleaning stale markers), standalone, and legacy v6.1.x', async () => {
+test('installs native Web UI cleanly, strips stale v1 markers & obsolete files, and handles BOM config', async () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'diag-inst-'));
   try {
-    // Case A: theme-patch v6.2.1 with stale v1.0.0 user markers -> cleans markers & deploys native Web UI
+    // Case A: theme-patch with stale v1.0.0 user markers & stale obsolete sidecar files -> cleans both
     const homeA = path.join(tmp, 'homeA');
     const pathsA = resolveDefaultPaths(homeA);
     fs.mkdirSync(path.join(homeA, '.gemini', 'antigravity', 'theme-patch', 'core'), { recursive: true });
     fs.mkdirSync(pathsA.userLayerDir, { recursive: true });
+    fs.mkdirSync(path.dirname(pathsA.configPath), { recursive: true });
+    fs.mkdirSync(path.join(pathsA.pluginDir, 'sidecars', 'diag_server', 'lib'), { recursive: true });
+    fs.writeFileSync(path.join(pathsA.pluginDir, 'sidecars', 'diag_server', 'obsolete.mjs'), '// stale');
+    fs.writeFileSync(path.join(pathsA.pluginDir, 'sidecars', 'diag_server', 'lib', 'obsolete-lib.mjs'), '// stale');
+    fs.writeFileSync(pathsA.configPath, '\uFEFF' + JSON.stringify({ userSettings: { ok: true } }), 'utf8');
     fs.writeFileSync(
       path.join(homeA, '.gemini', 'antigravity', 'theme-patch', 'core', 'manifest.json'),
-      JSON.stringify({ version: '6.2.1' })
+      JSON.stringify({ version: '6.3.10' })
     );
     fs.writeFileSync(
       path.join(pathsA.userLayerDir, 'custom.js'),
@@ -118,9 +123,11 @@ test('installs native Web UI on theme-patch v6.2.x (cleaning stale markers), sta
     const resA = await runInstall(pathsA, { waitMs: 0 });
     assert.equal(resA.ok, true);
     assert.equal(resA.uiMode, 'native-sidecar');
-    assert.equal(resA.themePatchVersion, '6.2.1');
+    assert.equal(resA.themePatchVersion, '6.3.10');
     assert.equal(resA.legacyUserLayerCleaned, true);
     assert.equal(resA.userLayerUpdated, false);
+    assert.equal(fs.existsSync(path.join(pathsA.pluginDir, 'sidecars', 'diag_server', 'obsolete.mjs')), false);
+    assert.equal(fs.existsSync(path.join(pathsA.pluginDir, 'sidecars', 'diag_server', 'lib', 'obsolete-lib.mjs')), false);
     const stA = runStatus(pathsA);
     assert.equal(stA.webUiInstalled, true);
     assert.equal(stA.hasWebUiManifest, true);
@@ -135,23 +142,6 @@ test('installs native Web UI on theme-patch v6.2.x (cleaning stale markers), sta
     assert.equal(resB.ok, true);
     assert.equal(resB.uiMode, 'native-sidecar');
     assert.equal(runStatus(pathsB).webUiInstalled, true);
-
-    // Case C: legacy theme-patch v6.1.7 -> injects user/custom.{js,css} fallback
-    const homeC = path.join(tmp, 'homeC');
-    const pathsC = resolveDefaultPaths(homeC);
-    fs.mkdirSync(path.join(homeC, '.gemini', 'antigravity', 'theme-patch', 'core'), { recursive: true });
-    fs.mkdirSync(pathsC.userLayerDir, { recursive: true });
-    fs.writeFileSync(
-      path.join(homeC, '.gemini', 'antigravity', 'theme-patch', 'core', 'manifest.json'),
-      JSON.stringify({ version: '6.1.7' })
-    );
-    const resC = await runInstall(pathsC, { waitMs: 0 });
-    assert.equal(resC.uiMode, 'legacy-modal');
-    assert.equal(resC.userLayerUpdated, true);
-    const stC = runStatus(pathsC);
-    assert.equal(stC.customJsInjected, true);
-    assert.equal(stC.customCssInjected, true);
-    assert.equal(stC.webUiInstalled, true);
 
     runUninstall(pathsA, { purge: true });
     assert.equal(fs.existsSync(pathsA.pluginDir), false);

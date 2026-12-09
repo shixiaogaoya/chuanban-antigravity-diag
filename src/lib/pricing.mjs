@@ -61,12 +61,30 @@ export const SLUG_LABELS = {
 };
 
 export const DEFAULT_ENUM_MAP = {
-  1401: { label: 'Claude Opus 5.5 (Medium)', slug: 'claude-opus-5-5-medium' },
-  1427: { label: 'Gemini 4 Carbon (High)', slug: 'gemini-4-carbon' },
-  1525: { label: 'Gemini 4 Hydrogen (High)', slug: 'gemini-4-hydrogen' },
-  1530: { label: 'Gemini 4 Hydrogen (High)', slug: 'gemini-4-hydrogen-tiered-high' },
-  1532: { label: 'Gemini 4 Neon (High)', slug: 'gemini-4-neon' },
-  1535: { label: 'Gemini 4 Neon (XHigh)', slug: 'gemini-4-neon' }
+  342: { slug: 'gpt-oss-120b-medium', label: 'GPT-OSS 120B (Medium)' },
+  1198: { slug: 'gemini-3.5-flash-lite', label: 'Gemini 3.5 Flash Lite' },
+  1319: { slug: 'gemini-3.8-flash', label: 'Gemini 3.8 Flash (Medium)' },
+  1322: { slug: 'gemini-3.8-flash-tiered', label: 'Gemini 3.8 Flash' },
+  1401: { slug: 'claude-opus-5-5-medium', label: 'Claude Opus 5.5 (Medium)' },
+  1402: { slug: 'claude-opus-5-5-high', label: 'Claude Opus 5.5 (High)' },
+  1404: { slug: 'claude-sonnet-5-5-medium', label: 'Claude Sonnet 5.5 (Medium)' },
+  1405: { slug: 'claude-sonnet-5-5-high', label: 'Claude Sonnet 5.5 (High)' },
+  1417: { slug: 'gemini-4-argon', label: 'Gemini 4 Argon (High)' },
+  1418: { slug: 'gemini-4-argon', label: 'Gemini 4 Argon (Medium)' },
+  1419: { slug: 'gemini-4-argon', label: 'Gemini 4 Argon (Low)' },
+  1427: { slug: 'gemini-4-carbon', label: 'Gemini 4 Carbon (High)' },
+  1437: { slug: 'gemini-4-carbon', label: 'Gemini 4 Carbon (Medium)' },
+  1438: { slug: 'gemini-4-carbon', label: 'Gemini 4 Carbon (Low)' },
+  1525: { slug: 'gemini-4-hydrogen', label: 'Gemini 4 Hydrogen (High)' },
+  1526: { slug: 'gemini-4-hydrogen', label: 'Gemini 4 Hydrogen (Medium)' },
+  1528: { slug: 'gemini-4-hydrogen', label: 'Gemini 4 Hydrogen (Extra High)' },
+  1530: { slug: 'gemini-4-hydrogen-tiered-high', label: 'Gemini 4 Hydrogen (High)' },
+  1531: { slug: 'gemini-4-hydrogen-tiered-xhigh', label: 'Gemini 4 Hydrogen (Extra High)' },
+  1532: { slug: 'gemini-4-neon', label: 'Gemini 4 Neon (High)' },
+  1533: { slug: 'gemini-4-neon', label: 'Gemini 4 Neon (Medium)' },
+  1535: { slug: 'gemini-4-neon', label: 'Gemini 4 Neon (XHigh)' },
+  1667: { slug: 'gemini-pro-orchestrator', label: 'Orchestrator (Carbon)' },
+  1669: { slug: 'gemini-flash-worker-agy', label: 'Gemini 4 Hydrogen (Orchestrator)' }
 };
 
 export function normalizeModelLabel({ label = '', slug = '', modelEnum = '', enumId = 0 } = {}, dynamicEnumMap = null) {
@@ -136,15 +154,52 @@ export function parseCustomPricingEntries(raw) {
 }
 
 export function loadChuanbanTokenPricing(userConfigPath) {
-  const target =
-    userConfigPath || path.join(os.homedir(), '.gemini', 'antigravity', 'theme-patch', 'user', 'config.json');
-  try {
-    if (!fs.existsSync(target)) return [];
-    const cfg = JSON.parse(fs.readFileSync(target, 'utf8'));
-    return parseCustomPricingEntries(cfg?.tokenPricing);
-  } catch {
-    return [];
+  const candidates = userConfigPath
+    ? [userConfigPath]
+    : [
+        path.join(os.homedir(), '.gemini', 'antigravity', 'theme-patch', 'user', 'config.json'),
+        path.join(os.homedir(), '.gemini', 'antigravity-insiders', 'theme-patch', 'user', 'config.json')
+      ];
+  for (const target of candidates) {
+    try {
+      if (!fs.existsSync(target)) continue;
+      const rawText = fs.readFileSync(target, 'utf8').replace(/^\uFEFF/, '');
+      const cfg = JSON.parse(rawText);
+      if (cfg && typeof cfg === 'object') {
+        return parseCustomPricingEntries(cfg?.tokenPricing);
+      }
+    } catch {}
   }
+  return [];
+}
+
+/**
+ * Return nominal context window size in tokens for a model/pool, or null when unknown.
+ */
+export function getModelContextWindow(modelName, poolName = '') {
+  const s = String(modelName || '').trim().toLowerCase();
+  const p = String(poolName || '').trim();
+  if (s.includes('gpt-oss')) return 128000;
+  if (
+    s.includes('claude') ||
+    s.includes('opus') ||
+    s.includes('sonnet') ||
+    s.includes('haiku') ||
+    p === 'Claude'
+  ) {
+    return 200000;
+  }
+  if (
+    s.includes('gemini') ||
+    s.includes('hydrogen') ||
+    s.includes('carbon') ||
+    s.includes('neon') ||
+    s.includes('argon') ||
+    s.includes('orchestrator')
+  ) {
+    return 1000000;
+  }
+  return null;
 }
 
 export function resolveModelPricing(modelName, poolName = '', customEntries = []) {
@@ -182,9 +237,19 @@ export function resolveModelPricing(modelName, poolName = '', customEntries = []
   if (s.includes('gpt-oss 20b') || s.includes('gpt-oss-20b') || s.includes('gpt-oss')) {
     return { in: 0.075, cache: 0.02, out: 0.3, approx: false };
   }
+
+  // Gemini 4 published standard rates (USD per 1M tokens, aligned with theme-patch 2026-12-01 baseline).
+  const orchestrated = s.includes('orchestrator');
   if (s.includes('hydrogen')) {
-    return { in: 0.75, cache: 0.075, out: 3.75, approx: true };
+    return { in: 1.5, cache: 0.075, out: 7.5, approx: orchestrated };
   }
+  if (s.includes('carbon') || s.includes('argon')) {
+    return { in: 4.0, cache: 0.2, out: 20.0, approx: orchestrated };
+  }
+  if (s.includes('neon')) {
+    return { in: 3.0, cache: 0.15, out: 15.0, approx: orchestrated };
+  }
+
   if (s.includes('3.8 flash') || s.includes('3.8-flash')) {
     return { in: 0.75, cache: 0.075, out: 3.75, approx: false };
   }
@@ -203,13 +268,7 @@ export function resolveModelPricing(modelName, poolName = '', customEntries = []
   if (s.includes('3 pro') || s.includes('3.1 pro') || s.includes('3-pro') || s.includes('3.1-pro')) {
     return { in: 2.0, cache: 0.2, out: 12.0, approx: false };
   }
-  if (
-    s.includes('carbon') ||
-    s.includes('neon') ||
-    s.includes('argon') ||
-    s.includes('orchestrator') ||
-    s.includes('gemini 4')
-  ) {
+  if (orchestrated || s.includes('gemini 4') || s.includes('gemini-4')) {
     return { in: 2.0, cache: 0.2, out: 12.0, approx: true };
   }
   if (pRaw === 'Claude') {

@@ -11,7 +11,7 @@ import {
 import { fieldToStr, getAllFields, getField, parsePackedVarints, parseProtoAll } from './proto.mjs';
 import { discoverConversationSources, getDbFileSig, withReadOnlyDb } from './sources.mjs';
 
-export const PARSER_SCHEMA_REV = 2;
+export const PARSER_SCHEMA_REV = 3;
 
 const textDecoder = new TextDecoder('utf-8', { fatal: false });
 const summariesCache = new Map();
@@ -330,13 +330,25 @@ export function parseConversationDetailDb(dbPath, statInfo) {
             trajectoryType = Number(tmRow.trajectory_type) || 0;
           }
         } catch {}
+      }
+
+      if (tables.has('trajectory_metadata_blob')) {
         try {
-          const metaRows = db.prepare('SELECT key, value FROM trajectory_meta').all();
-          const m = Object.fromEntries(metaRows.map((r) => [String(r.key || ''), String(r.value || '')]));
-          trajParentId = m.parent_conversation_id || m.parent_cascade_id || '';
-          trajRootId = m.root_conversation_id || m.root_cascade_id || '';
-          trajWorkspaceUri = m.workspace_uris || m.workspace_uri || '';
-          trajProjectId = m.project_id || '';
+          const mrow = db.prepare('SELECT data FROM trajectory_metadata_blob LIMIT 1').get();
+          if (mrow?.data) {
+            const mf = parseProtoAll(mrow.data);
+            trajParentId = fieldToStr(getField(mf, 5)).trim();
+            trajRootId = fieldToStr(getField(mf, 6)).trim();
+            trajWorkspaceUri = fieldToStr(getField(mf, 7)).trim();
+            trajProjectId = fieldToStr(getField(mf, 18)).trim();
+            if (!trajWorkspaceUri) {
+              const wsField = getField(mf, 1);
+              if (wsField?.buf) {
+                const wsSub = parseProtoAll(wsField.buf);
+                trajWorkspaceUri = fieldToStr(getField(wsSub, 1)).trim() || fieldToStr(getField(wsSub, 2)).trim();
+              }
+            }
+          }
         } catch {}
       }
 
@@ -388,7 +400,7 @@ export function parseConversationDetailDb(dbPath, statInfo) {
               planCursor = { ...cfg, inPlanPhase: cfg.orchestrator };
               planTimeline.push({ ...planCursor, idx: r.idx });
             }
-            if (isSideQuestion && !sideQuestionTitle && r.idx > forkStepIdx) {
+            if (isSideQuestion && !sideQuestionTitle && forkStepIdx >= 0 && r.idx > forkStepIdx) {
               sideQuestionTitle = extractUserStepPromptSnippet(r.step_payload);
             }
           } else if (r.step_type === 101 && r.step_payload && planCursor.orchestrator) {
@@ -563,6 +575,24 @@ export function parseConversationDetailDb(dbPath, statInfo) {
         }
       }
 
+      const compactionByReqId = new Map();
+      for (const cc of compactionCalls) {
+        if (cc.reqId) compactionByReqId.set(cc.reqId, cc);
+      }
+      const mergedRegularCalls = [];
+      for (const rc of regularCalls) {
+        if (rc.reqId && compactionByReqId.has(rc.reqId)) {
+          const cc = compactionByReqId.get(rc.reqId);
+          if (!cc.rawLabel && rc.rawLabel) cc.rawLabel = rc.rawLabel;
+          if (!cc.slug && rc.slug) cc.slug = rc.slug;
+          if (!cc.modelEnum && rc.modelEnum) cc.modelEnum = rc.modelEnum;
+          if (!cc.usedClaude && rc.usedClaude) cc.usedClaude = rc.usedClaude;
+          if (!cc.enumId && rc.enumId) cc.enumId = rc.enumId;
+          continue;
+        }
+        mergedRegularCalls.push(rc);
+      }
+
       return {
         ok: true,
         dbId,
@@ -581,7 +611,7 @@ export function parseConversationDetailDb(dbPath, statInfo) {
           projectId: trajProjectId
         },
         localEnumMap,
-        rawCalls: [...regularCalls, ...compactionCalls],
+        rawCalls: [...mergedRegularCalls, ...compactionCalls],
         compactionMarkers
       };
     });
@@ -606,7 +636,7 @@ function loadDiskCacheIfNeeded(dataDir, force = false) {
   const cachePath = path.join(dataDir, 'diag-index-v1.json');
   try {
     if (!fs.existsSync(cachePath)) return;
-    const json = JSON.parse(fs.readFileSync(cachePath, 'utf8'));
+    const json = JSON.parse(fs.readFileSync(cachePath, 'utf8').replace(/^\uFEFF/, ''));
     if (json?.rev !== PARSER_SCHEMA_REV || !json.entries || typeof json.entries !== 'object') return;
     for (const [k, v] of Object.entries(json.entries)) {
       if (v && v.sig && v.parsed?.ok) {
@@ -691,6 +721,7 @@ export async function collectAllConversations({ dataDir = '', homeDir = os.homed
   }
 
   const parsedEntries = [];
+  const seenDbPaths = new Set();
   let cacheDirty = false;
   let scannedDbs = 0;
   let failedDbs = 0;
@@ -709,6 +740,7 @@ export async function collectAllConversations({ dataDir = '', homeDir = os.homed
       const dbPath = path.join(src.conversationsDir, file);
       const sigInfo = getDbFileSig(dbPath);
       if (!sigInfo) continue;
+      seenDbPaths.add(dbPath);
 
       let parsed = null;
       const cached = force !== 'hard' ? dbParsedCache.get(dbPath) : null;
@@ -778,6 +810,7 @@ export async function collectAllConversations({ dataDir = '', homeDir = os.homed
         isSubagent,
         isSideQuestion,
         parentId,
+        rootId: parsed.meta?.rootId || '',
         mtimeSec: parsed.mtimeSec,
         rawCalls: parsed.rawCalls || [],
         compactionMarkers: parsed.compactionMarkers || []
@@ -785,23 +818,49 @@ export async function collectAllConversations({ dataDir = '', homeDir = os.homed
     }
   }
 
-  if (parsedEntries.length > 0) {
-    const byCid = new Map(parsedEntries.map((e) => [e.cid, e]));
-    for (const entry of parsedEntries) {
-      if (!entry.parentId) continue;
-      const parent = byCid.get(entry.parentId);
-      if (!parent) continue;
-      if (entry.projectKey === '__none__' && parent.projectKey && parent.projectKey !== '__none__') {
-        entry.projectKey = parent.projectKey;
-        entry.projectName = parent.projectName;
+  if (sources.length > 0 && dbParsedCache.size > seenDbPaths.size) {
+    for (const k of dbParsedCache.keys()) {
+      if (!seenDbPaths.has(k)) {
+        dbParsedCache.delete(k);
+        cacheDirty = true;
       }
-      if (
-        entry.isSideQuestion &&
-        entry.title.startsWith('[/btw] 支线提问 (') &&
-        parent.title &&
-        !parent.title.startsWith('会话 ')
-      ) {
-        entry.title = `[/btw] ${parent.title}`;
+    }
+  }
+
+  if (parsedEntries.length > 0) {
+    const byCid = new Map();
+    for (const e of parsedEntries) {
+      if (!byCid.has(e.cid)) byCid.set(e.cid, e);
+    }
+    for (const entry of parsedEntries) {
+      if (!entry.parentId && !entry.rootId) continue;
+      const visited = new Set([entry.cid]);
+      let curId = entry.parentId || entry.rootId;
+      for (let hop = 0; hop < 8 && curId; hop += 1) {
+        if (visited.has(curId)) break;
+        visited.add(curId);
+        const anc = byCid.get(curId);
+        if (!anc) {
+          if (entry.rootId && curId !== entry.rootId) {
+            curId = entry.rootId;
+            continue;
+          }
+          break;
+        }
+        if (entry.projectKey === '__none__' && anc.projectKey && anc.projectKey !== '__none__') {
+          entry.projectKey = anc.projectKey;
+          entry.projectName = anc.projectName;
+        }
+        if (
+          entry.isSideQuestion &&
+          entry.title.startsWith('[/btw] 支线提问 (') &&
+          anc.title &&
+          !anc.title.startsWith('会话 ') &&
+          !anc.title.startsWith('[/btw] 支线提问 (')
+        ) {
+          entry.title = `[/btw] ${anc.title}`;
+        }
+        curId = anc.parentId || (hop === 0 && entry.rootId && curId !== entry.rootId ? entry.rootId : '');
       }
     }
   }
@@ -810,20 +869,34 @@ export async function collectAllConversations({ dataDir = '', homeDir = os.homed
     scheduleDiskCacheSave(dataDir);
   }
 
-  // Resolve model labels & pools using unified globalEnumMap
+  // Resolve model labels & pools using unified globalEnumMap (chronological order for compaction fallback)
   for (const conv of parsedEntries) {
-    conv.resolvedCalls = conv.rawCalls.map((c) => {
-      const baseLabel = normalizeModelLabel(
+    const orderedCalls = [...conv.rawCalls].sort(
+      (a, b) => (a.stepIdx - b.stepIdx) || (a.ts - b.ts) || ((a.gIdx ?? -1) - (b.gIdx ?? -1))
+    );
+    let lastMainLabel = '';
+    let lastMainPool = '';
+    conv.resolvedCalls = orderedCalls.map((c) => {
+      let baseLabel = normalizeModelLabel(
         { label: c.rawLabel, slug: c.slug, modelEnum: c.modelEnum, enumId: c.enumId },
         globalEnumMap
       );
-      const pool = classifyModelPool({
+      let pool = classifyModelPool({
         label: baseLabel,
         slug: c.slug,
         modelEnum: c.modelEnum,
         usedClaude: c.usedClaude,
         apiProvider: c.apiProvider
       });
+      if (c.kind === 'compaction') {
+        if ((!baseLabel || /^model-/i.test(baseLabel)) && lastMainLabel) {
+          baseLabel = lastMainLabel;
+          pool = lastMainPool;
+        }
+      } else if (baseLabel && !/^model-/i.test(baseLabel)) {
+        lastMainLabel = baseLabel;
+        lastMainPool = pool;
+      }
       const finalLabel =
         c.isOrchestratorPlanning && !conv.isSubagent && !c.subagentType
           ? formatOrchestratorModelLabel(baseLabel)

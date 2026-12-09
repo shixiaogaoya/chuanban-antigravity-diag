@@ -375,3 +375,88 @@ test('assigns shared reqId to primary conversation ahead of larger /btw fork sna
   assert.equal(shared?.title, 'Primary Task');
   assert.equal(out.items.filter((x) => x.cid === 'btw-conv-2').length, 2);
 });
+
+test('avoids false cache_drop on pure context expansion and supports cross-source sessionId dedupe, project filter, and sortBy', () => {
+  const ts = 1796005000;
+  const calls = [
+    { kind: 'regular', stepIdx: 1, gIdx: 0, ts, model: 'Gemini 4 Neon (XHigh)', pool: 'Gemini', reqId: 'exp-1', inTok: 15000, cacheRead: 0, outTok: 200 },
+    // Pure context expansion: 15K previous cache fully hit, 25K new file added -> 37.5% rate, 0 lost tokens!
+    { kind: 'regular', stepIdx: 2, gIdx: 1, ts: ts + 20, model: 'Gemini 4 Neon (XHigh)', pool: 'Gemini', reqId: 'exp-2', inTok: 25000, cacheRead: 15000, outTok: 300 },
+    // Genuine cache drop (+30s, 40K prev ctx -> only 4K cacheRead)
+    { kind: 'regular', stepIdx: 3, gIdx: 2, ts: ts + 50, model: 'Gemini 4 Neon (XHigh)', pool: 'Gemini', reqId: 'exp-3', inTok: 36000, cacheRead: 4000, outTok: 400 }
+  ];
+
+  const convDesktop = {
+    cid: 'dup-cid',
+    dbPath: '/desktop/dup-cid.db',
+    dbSig: '1:1',
+    source: 'desktop',
+    sourceLabel: 'desktop',
+    title: 'Expansion & Cross Source',
+    projectName: 'Alpha',
+    projectKey: '/work/alpha',
+    rawCalls: calls,
+    compactionMarkers: []
+  };
+  const convWslMirror = {
+    cid: 'dup-cid',
+    dbPath: '/wsl/dup-cid.db',
+    dbSig: '1:1',
+    source: 'wsl',
+    sourceLabel: 'wsl:Ubuntu',
+    title: 'Expansion & Cross Source',
+    projectName: 'Alpha',
+    projectKey: '/work/alpha',
+    rawCalls: calls,
+    compactionMarkers: []
+  };
+  const convBeta = {
+    cid: 'beta-cid',
+    dbPath: '/desktop/beta.db',
+    dbSig: '2:2',
+    source: 'desktop',
+    sourceLabel: 'desktop',
+    title: 'Beta Heavy Call',
+    projectName: 'Beta',
+    projectKey: '/work/beta',
+    rawCalls: [
+      { kind: 'regular', stepIdx: 1, gIdx: 0, ts: ts + 80, model: 'Claude Opus 5.5 (High)', pool: 'Claude', reqId: 'beta-1', inTok: 120000, cacheRead: 0, outTok: 4000 }
+    ],
+    compactionMarkers: []
+  };
+
+  // Dedupe across desktop+wsl mirror when filtering by sessionId
+  const sessDeduped = queryDiagnosticsDataset([convDesktop, convWslMirror], { rangePreset: 'all', sessionId: 'dup-cid', dedupeForks: true }, { nowSec: ts + 200 });
+  assert.equal(sessDeduped.summary.totalCalls, 3);
+  const byReq = Object.fromEntries(sessDeduped.items.map((x) => [x.reqId, x]));
+  assert.equal(byReq['exp-2'].diagStatus, 'normal');
+  assert.equal(byReq['exp-2'].diagReason, 'context_expansion');
+  assert.equal(byReq['exp-2'].lostCacheTok, 0);
+  assert.equal(byReq['exp-3'].diagStatus, 'cache_drop');
+  assert.equal(byReq['exp-3'].dropHintCode, 'partial_invalidation');
+  assert.ok(byReq['exp-3'].ctxUtilPct > 0);
+
+  // Project facet + filtering + sorting
+  const projFiltered = queryDiagnosticsDataset(
+    [convDesktop, convBeta],
+    { rangePreset: 'all', project: '/work/beta' },
+    { nowSec: ts + 200 }
+  );
+  assert.equal(projFiltered.facets.projects.length, 2);
+  assert.equal(projFiltered.summary.totalCalls, 1);
+  assert.equal(projFiltered.items[0].cid, 'beta-cid');
+
+  const sortedWaste = queryDiagnosticsDataset(
+    [convDesktop, convBeta],
+    { rangePreset: 'all', sortBy: 'waste_desc' },
+    { nowSec: ts + 200 }
+  );
+  assert.equal(sortedWaste.items[0].reqId, 'exp-3');
+
+  const sortedCost = queryDiagnosticsDataset(
+    [convDesktop, convBeta],
+    { rangePreset: 'all', sortBy: 'cost_desc' },
+    { nowSec: ts + 200 }
+  );
+  assert.equal(sortedCost.items[0].reqId, 'beta-1');
+});

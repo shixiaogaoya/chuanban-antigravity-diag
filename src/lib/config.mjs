@@ -5,7 +5,6 @@ import path from 'node:path';
 
 export const DEFAULT_DIAG_CONFIG = {
   currency: 'USD',
-  rememberLastTab: false,
   autoUpdate: false,
   dismissedUpdateVersion: '',
   fxManualRate: null,
@@ -39,7 +38,6 @@ export function normalizeDiagConfig(raw = {}) {
 
   return {
     currency: String(src.currency || base.currency).toUpperCase() === 'CNY' ? 'CNY' : 'USD',
-    rememberLastTab: Boolean(src.rememberLastTab),
     autoUpdate: Boolean(src.autoUpdate),
     dismissedUpdateVersion:
       typeof src.dismissedUpdateVersion === 'string' ? src.dismissedUpdateVersion.trim().slice(0, 40) : '',
@@ -72,7 +70,7 @@ export function loadDiagConfig(dataDir) {
   const cfgPath = path.join(dataDir, 'diag-config.json');
   try {
     if (!fs.existsSync(cfgPath)) return normalizeDiagConfig(DEFAULT_DIAG_CONFIG);
-    const parsed = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
+    const parsed = JSON.parse(fs.readFileSync(cfgPath, 'utf8').replace(/^\uFEFF/, ''));
     return normalizeDiagConfig(parsed);
   } catch {
     return normalizeDiagConfig(DEFAULT_DIAG_CONFIG);
@@ -95,17 +93,23 @@ export function saveDiagConfig(dataDir, patch = {}) {
 }
 
 export function readHostUiLang(themePatchConfigPath) {
-  const target =
-    themePatchConfigPath || path.join(os.homedir(), '.gemini', 'antigravity', 'theme-patch', 'user', 'config.json');
-  try {
-    if (fs.existsSync(target)) {
-      const cfg = JSON.parse(fs.readFileSync(target, 'utf8'));
+  const candidates = themePatchConfigPath
+    ? [themePatchConfigPath]
+    : [
+        path.join(os.homedir(), '.gemini', 'antigravity', 'theme-patch', 'user', 'config.json'),
+        path.join(os.homedir(), '.gemini', 'antigravity-insiders', 'theme-patch', 'user', 'config.json')
+      ];
+  for (const target of candidates) {
+    try {
+      if (!fs.existsSync(target)) continue;
+      const cfg = JSON.parse(fs.readFileSync(target, 'utf8').replace(/^\uFEFF/, ''));
       if (cfg?.modules?.i18n === false) return 'en';
+      if (cfg?.uiLang === 'en' || cfg?.uiLang === 'zh-CN') return cfg.uiLang;
       const loc = String(cfg?.installedLocale || '').trim().toLowerCase();
       if (loc === 'none' || loc === 'en' || loc.startsWith('en-')) return 'en';
       if (loc.startsWith('zh')) return 'zh-CN';
-    }
-  } catch {}
+    } catch {}
+  }
   try {
     const sysLoc = String(Intl.DateTimeFormat().resolvedOptions().locale || '').toLowerCase();
     return sysLoc.startsWith('zh') ? 'zh-CN' : 'en';

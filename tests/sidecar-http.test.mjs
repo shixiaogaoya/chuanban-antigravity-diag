@@ -122,7 +122,7 @@ test('serves native Sidecar Web UI pages, static assets, and JSON APIs in standa
       });
     });
 
-    for (const p of ['/', '/pane', '/global', '/diag-logic.js', '/app.js', '/app.css', '/logo.svg']) {
+    for (const p of ['/', '/pane', '/global', '/preload.js', '/diag-logic.js', '/app.js', '/app.css', '/logo.svg']) {
       const r = await fetch(`${baseUrl}${p}`);
       assert.equal(r.status, 200, `GET ${p} must return 200`);
       const text = await r.text();
@@ -173,11 +173,43 @@ test('serves native Sidecar Web UI pages, static assets, and JSON APIs in standa
       await fetch(`${baseUrl}/api/query`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ rangePreset: '1h', pageSize: 50, page: 1 })
+        body: JSON.stringify({ rangePreset: '1h', pageSize: 50, page: 1, project: 'all', sortBy: 'cost_desc' })
       })
     ).json();
     assert.equal(queryRes.summary.totalCalls, 42);
     assert.equal(queryRes.items[0].title, 'Demo API Refactor');
+
+    const cfgRes = await fetch(`${baseUrl}/api/config`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ currency: 'CNY', dismissedUpdateVersion: '2.9.0' })
+    });
+    assert.equal(cfgRes.status, 200);
+    const cfgJson = await cfgRes.json();
+    assert.equal(cfgJson.config.currency, 'CNY');
+    assert.equal(cfgJson.config.dismissedUpdateVersion, '2.9.0');
+
+    // Standalone security hardening: cross-origin / oversized body / invalid JSON checks
+    const evilOriginRes = await fetch(`${baseUrl}/api/quota`, {
+      method: 'POST',
+      headers: { Origin: 'https://evil.example', 'Content-Type': 'application/json' },
+      body: '{}'
+    });
+    assert.equal(evilOriginRes.status, 403);
+
+    const badJsonRes = await fetch(`${baseUrl}/api/config`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: '{broken-json'
+    });
+    assert.equal(badJsonRes.status, 400);
+
+    const bigBodyRes = await fetch(`${baseUrl}/api/config`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ padding: 'x'.repeat(300 * 1024) })
+    });
+    assert.equal(bigBodyRes.status, 413);
   } finally {
     proc.kill('SIGTERM');
     fs.rmSync(tmp, { recursive: true, force: true });

@@ -40,7 +40,7 @@ export function detectThemePatchVersion(userLayerDir) {
   const manifestPath = path.join(path.dirname(path.resolve(userLayerDir)), 'core', 'manifest.json');
   try {
     if (!fs.existsSync(manifestPath)) return '';
-    const parsed = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+    const parsed = JSON.parse(fs.readFileSync(manifestPath, 'utf8').replace(/^\uFEFF/, ''));
     return String(parsed?.version || '').trim();
   } catch {
     return '';
@@ -207,11 +207,27 @@ function isPidAlive(pid) {
   }
 }
 
+function readConfigJsonSafe(configPath) {
+  if (!fs.existsSync(configPath)) return {};
+  const raw = fs.readFileSync(configPath, 'utf8').replace(/^\uFEFF/, '');
+  if (!raw.trim()) return {};
+  try {
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+  } catch (err) {
+    const backupPath = `${configPath}.corrupt-${Date.now()}`;
+    try {
+      fs.copyFileSync(configPath, backupPath);
+    } catch {}
+    throw new Error(`Invalid JSON in ${configPath} (backed up to ${path.basename(backupPath)}): ${err?.message || err}`);
+  }
+}
+
 function readRuntimeStatus(sidecarDataDir) {
   const rtPath = path.join(sidecarDataDir, 'diag_server', 'data', 'runtime.json');
   try {
     if (!fs.existsSync(rtPath)) return null;
-    const data = JSON.parse(fs.readFileSync(rtPath, 'utf8'));
+    const data = JSON.parse(fs.readFileSync(rtPath, 'utf8').replace(/^\uFEFF/, ''));
     return {
       ...data,
       alive: isPidAlive(Number(data?.pid))
@@ -226,7 +242,17 @@ function stopRunningSidecar(sidecarDataDir) {
   if (rt?.alive && Number(rt.pid) > 0) {
     try {
       process.kill(Number(rt.pid), 'SIGTERM');
+      return Number(rt.pid);
     } catch {}
+  }
+  return 0;
+}
+
+async function waitForPidExit(pid, timeoutMs = 1500) {
+  if (!pid || !Number.isFinite(pid)) return;
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline && isPidAlive(pid)) {
+    await new Promise((r) => setTimeout(r, 100));
   }
 }
 
@@ -243,27 +269,42 @@ function copyDirFiles(srcDir, dstDir) {
   }
 }
 
-export async function runInstall(paths, { legacyUi = false, waitMs = 2500, stopSidecar = true } = {}) {
+export async function runInstall(paths, { legacyUi: _legacyUi = false, waitMs = 2500, stopSidecar = true } = {}) {
   const userCustomJs = path.join(paths.userLayerDir, 'custom.js');
   const userCustomCss = path.join(paths.userLayerDir, 'custom.css');
   const hasUserLayer = fs.existsSync(paths.userLayerDir);
   const themePatchVersion = hasUserLayer ? detectThemePatchVersion(paths.userLayerDir) : '';
-  const shouldInjectLegacy =
-    Boolean(legacyUi) || (hasUserLayer && Boolean(themePatchVersion) && !isSemverAtLeast(themePatchVersion, '6.2.0'));
 
-  // 1. Deploy plugin & sidecar bundle (incl. native Sidecar Web UI) into ~/.gemini/config/plugins/chuanban-diag/
+  // 1. Deploy native Sidecar Web UI bundle into ~/.gemini/config/plugins/chuanban-diag/
   if (stopSidecar) {
-    stopRunningSidecar(paths.sidecarDataDir);
+    const stoppedPid = stopRunningSidecar(paths.sidecarDataDir);
+    if (stoppedPid > 0) {
+      await waitForPidExit(stoppedPid, 1500);
+    }
   }
   const pluginSrc = path.join(__dirname, 'plugin');
   const sidecarSrc = path.join(__dirname, 'src', 'sidecar');
   const libSrc = path.join(__dirname, 'src', 'lib');
   const webUiSrc = path.join(__dirname, 'src', 'ui', 'sidecar');
   const diagServerDst = path.join(paths.pluginDir, 'sidecars', 'diag_server');
+  const libDst = path.join(diagServerDst, 'lib');
   const webUiDst = path.join(diagServerDst, 'ui');
 
   fs.mkdirSync(diagServerDst, { recursive: true });
   fs.mkdirSync(path.join(paths.pluginDir, 'assets'), { recursive: true });
+
+  // Clean previous code subtrees/modules so removed files never linger across upgrades
+  if (fs.existsSync(libDst)) {
+    fs.rmSync(libDst, { recursive: true, force: true });
+  }
+  if (fs.existsSync(webUiDst)) {
+    fs.rmSync(webUiDst, { recursive: true, force: true });
+  }
+  for (const entry of fs.readdirSync(diagServerDst, { withFileTypes: true })) {
+    if (entry.isFile() && entry.name.endsWith('.mjs')) {
+      fs.unlinkSync(path.join(diagServerDst, entry.name));
+    }
+  }
   fs.mkdirSync(webUiDst, { recursive: true });
 
   fs.copyFileSync(path.join(pluginSrc, 'plugin.json'), path.join(paths.pluginDir, 'plugin.json'));
@@ -278,40 +319,19 @@ export async function runInstall(paths, { legacyUi = false, waitMs = 2500, stopS
   );
 
   copyDirFiles(sidecarSrc, diagServerDst);
-  copyDirFiles(libSrc, path.join(diagServerDst, 'lib'));
+  copyDirFiles(libSrc, libDst);
   copyDirFiles(webUiSrc, webUiDst);
   fs.copyFileSync(path.join(__dirname, 'src', 'ui', 'diag-logic.js'), path.join(webUiDst, 'diag-logic.js'));
   fs.copyFileSync(path.join(pluginSrc, 'assets', 'logo.svg'), path.join(webUiDst, 'logo.svg'));
 
   // 2. Patch ~/.gemini/config/config.json (preserving all existing keys)
-  let existingCfg = {};
-  if (fs.existsSync(paths.configPath)) {
-    existingCfg = JSON.parse(fs.readFileSync(paths.configPath, 'utf8'));
-  }
+  const existingCfg = readConfigJsonSafe(paths.configPath);
   const patchedCfg = patchAntigravityConfig(existingCfg);
   atomicWriteText(paths.configPath, JSON.stringify(patchedCfg, null, 2) + '\n');
 
-  // 3. Manage theme-patch user/custom.{js,css} cleanly: inject only for <v6.2.0 or --legacy-ui; clean stale blocks on >=v6.2.0
-  let userLayerUpdated = false;
+  // 3. Clean any stale v1.x/legacy marker blocks from theme-patch user/custom.{js,css}
   let legacyUserLayerCleaned = false;
-
-  if (shouldInjectLegacy && hasUserLayer) {
-    const uiJs = fs.readFileSync(path.join(__dirname, 'src', 'ui', 'diag-ui.js'), 'utf8');
-    const uiCss = fs.readFileSync(path.join(__dirname, 'src', 'ui', 'diag-ui.css'), 'utf8');
-
-    const curJs = fs.existsSync(userCustomJs) ? fs.readFileSync(userCustomJs, 'utf8') : '';
-    const curCss = fs.existsSync(userCustomCss) ? fs.readFileSync(userCustomCss, 'utf8') : '';
-
-    const nextJs = upsertMarkerBlock(curJs, JS_START_MARKER, JS_END_MARKER, uiJs);
-    const nextCss = upsertMarkerBlock(curCss, CSS_START_MARKER, CSS_END_MARKER, uiCss);
-
-    // Validate resulting custom.js parses cleanly inside new Function('ctx', 'boot', ...) BEFORE writing
-    new Function('ctx', 'boot', nextJs);
-
-    atomicWriteText(userCustomJs, nextJs);
-    atomicWriteText(userCustomCss, nextCss);
-    userLayerUpdated = true;
-  } else if (hasUserLayer) {
+  if (hasUserLayer) {
     if (fs.existsSync(userCustomJs)) {
       const curJs = fs.readFileSync(userCustomJs, 'utf8');
       if (curJs.includes(JS_START_MARKER)) {
@@ -333,7 +353,7 @@ export async function runInstall(paths, { legacyUi = false, waitMs = 2500, stopS
     await new Promise((r) => setTimeout(r, waitMs));
   }
   const runtime = readRuntimeStatus(paths.sidecarDataDir);
-  const uiMode = shouldInjectLegacy ? 'legacy-modal' : 'native-sidecar';
+  const uiMode = 'native-sidecar';
   const result = {
     ok: true,
     action: 'install',
@@ -342,11 +362,11 @@ export async function runInstall(paths, { legacyUi = false, waitMs = 2500, stopS
     themePatchVersion: themePatchVersion || null,
     pluginDir: paths.pluginDir,
     configPatched: true,
-    userLayerUpdated,
+    userLayerUpdated: false,
     legacyUserLayerCleaned,
     sidecarRunning: Boolean(runtime?.alive),
     runtime,
-    restartRecommended: !runtime?.alive || (uiMode === 'native-sidecar' && !runtime?.hasWebUi)
+    restartRecommended: !runtime?.alive || !runtime?.hasWebUi
   };
   return result;
 }
@@ -366,7 +386,7 @@ export function runUninstall(paths, { purge = false } = {}) {
   }
 
   if (fs.existsSync(paths.configPath)) {
-    const cfg = JSON.parse(fs.readFileSync(paths.configPath, 'utf8'));
+    const cfg = readConfigJsonSafe(paths.configPath);
     atomicWriteText(paths.configPath, JSON.stringify(unpatchAntigravityConfig(cfg), null, 2) + '\n');
   }
 
@@ -387,7 +407,7 @@ export function runStatus(paths) {
   const cssText = fs.existsSync(userCustomCss) ? fs.readFileSync(userCustomCss, 'utf8') : '';
   let cfg = {};
   try {
-    if (fs.existsSync(paths.configPath)) cfg = JSON.parse(fs.readFileSync(paths.configPath, 'utf8'));
+    cfg = readConfigJsonSafe(paths.configPath);
   } catch {}
   const runtime = readRuntimeStatus(paths.sidecarDataDir);
   const diagServerDir = path.join(paths.pluginDir, 'sidecars', 'diag_server');
@@ -395,7 +415,7 @@ export function runStatus(paths) {
   let hasWebUiManifest = false;
   try {
     if (fs.existsSync(sidecarJsonPath)) {
-      hasWebUiManifest = Boolean(JSON.parse(fs.readFileSync(sidecarJsonPath, 'utf8'))?.has_web_ui);
+      hasWebUiManifest = Boolean(JSON.parse(fs.readFileSync(sidecarJsonPath, 'utf8').replace(/^\uFEFF/, ''))?.has_web_ui);
     }
   } catch {}
   const webUiInstalled =

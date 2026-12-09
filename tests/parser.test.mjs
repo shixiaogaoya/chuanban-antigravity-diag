@@ -213,3 +213,139 @@ test('filters /btw (trajectory_type=22) cloned parent history and inherits paren
     fs.rmSync(tmpHome, { recursive: true, force: true });
   }
 });
+
+test('parses trajectory_metadata_blob, inherits multi-hop parent project, deduplicates in-db compaction reqId, and prunes deleted dbs', async () => {
+  const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-diag-blob-'));
+  try {
+    const baseDir = path.join(tmpHome, '.gemini', 'antigravity');
+    const convDir = path.join(baseDir, 'conversations');
+    const dataDir = path.join(tmpHome, 'data');
+    fs.mkdirSync(convDir, { recursive: true });
+    fs.mkdirSync(dataDir, { recursive: true });
+
+    const rootId = 'root-conv-0001';
+    const subId = 'sub-conv-0002';
+    const leafBtwId = 'btw-sub-0003';
+    const tsBase = 1796050000;
+
+    // 1. Root conversation has project in trajectory_metadata_blob (no conversation_summaries.db entry)
+    const rootDbPath = path.join(convDir, `${rootId}.db`);
+    const rDb = createConvDb(rootDbPath, 4);
+    rDb.exec('CREATE TABLE trajectory_metadata_blob (data BLOB);');
+    rDb.prepare('INSERT INTO trajectory_metadata_blob VALUES (?)').run(
+      Buffer.concat([
+        encodeStrField(7, 'file:///C:/work/deep-proj'),
+        encodeStrField(18, 'deep-proj')
+      ])
+    );
+    rDb.prepare('INSERT INTO steps VALUES (?, ?, ?, ?)').run(1, 14, encodeStepMeta({ startSec: tsBase }), null);
+    rDb.prepare('INSERT INTO steps VALUES (?, ?, ?, ?)').run(
+      2,
+      23,
+      encodeStepMeta({
+        startSec: tsBase + 30,
+        compUsage: { enumId: 0, inTok: 4000, cacheRead: 20000, outTok: 600, reqId: 'shared-comp-req' }
+      }),
+      null
+    );
+    // Regular row sharing reqId with compaction step 2 -> should merge label & dedupe
+    rDb.prepare('INSERT INTO gen_metadata VALUES (?, ?)').run(
+      0,
+      encodeGenRow({
+        stepIdx: 1,
+        enumId: 1531,
+        inTok: 10000,
+        cacheRead: 30000,
+        outTok: 500,
+        usageReqId: 'root-reg-1',
+        kv: { cascade_id: rootId }
+      })
+    );
+    rDb.prepare('INSERT INTO gen_metadata VALUES (?, ?)').run(
+      1,
+      encodeGenRow({
+        stepIdx: 2,
+        enumId: 1531,
+        inTok: 4000,
+        cacheRead: 20000,
+        outTok: 600,
+        usageReqId: 'shared-comp-req',
+        kv: { cascade_id: rootId }
+      })
+    );
+    // Standalone compaction with unmapped enumId (should inherit lastMainModel = Gemini 4 Hydrogen (Extra High))
+    rDb.prepare('INSERT INTO steps VALUES (?, ?, ?, ?)').run(
+      3,
+      23,
+      encodeStepMeta({
+        startSec: tsBase + 60,
+        compUsage: { enumId: 999999, inTok: 2000, cacheRead: 10000, outTok: 300, reqId: 'fallback-comp-req' }
+      }),
+      null
+    );
+    rDb.close();
+
+    // 2. Subagent pointing to rootId via trajectory_metadata_blob f5 (parent)
+    const subDbPath = path.join(convDir, `${subId}.db`);
+    const sDb = createConvDb(subDbPath, 5);
+    sDb.exec('CREATE TABLE trajectory_metadata_blob (data BLOB);');
+    sDb.prepare('INSERT INTO trajectory_metadata_blob VALUES (?)').run(encodeStrField(5, rootId));
+    sDb.prepare('INSERT INTO steps VALUES (?, ?, ?, ?)').run(1, 14, encodeStepMeta({ startSec: tsBase + 80 }), null);
+    sDb.prepare('INSERT INTO gen_metadata VALUES (?, ?)').run(
+      0,
+      encodeGenRow({
+        stepIdx: 1,
+        enumId: 1402,
+        inTok: 5000,
+        cacheRead: 0,
+        outTok: 200,
+        usageReqId: 'sub-reg-1',
+        kv: { cascade_id: subId }
+      })
+    );
+    sDb.close();
+
+    // 3. /btw forked from subId (2 hops from rootId)
+    const leafDbPath = path.join(convDir, `${leafBtwId}.db`);
+    const lDb = createConvDb(leafDbPath, 22);
+    lDb.prepare('INSERT INTO parent_references VALUES (?, ?)').run(
+      0,
+      Buffer.concat([encodeVarintField(2, 1), encodeStrField(6, subId)])
+    );
+    lDb.prepare('INSERT INTO steps VALUES (?, ?, ?, ?)').run(2, 14, encodeStepMeta({ startSec: tsBase + 100 }), null);
+    lDb.prepare('INSERT INTO gen_metadata VALUES (?, ?)').run(
+      0,
+      encodeGenRow({
+        stepIdx: 2,
+        enumId: 1532,
+        inTok: 1000,
+        cacheRead: 5000,
+        outTok: 100,
+        usageReqId: 'leaf-btw-1',
+        kv: { cascade_id: leafBtwId }
+      })
+    );
+    lDb.close();
+
+    const first = await collectAllConversations({ dataDir, homeDir: tmpHome, force: 'hard' });
+    assert.equal(PARSER_SCHEMA_REV >= 3, true);
+    assert.equal(first.conversations.length, 3);
+
+    const rootConv = first.conversations.find((c) => c.cid === rootId);
+    assert.equal(rootConv.projectName, 'deep-proj');
+    assert.equal(rootConv.resolvedCalls.length, 3); // shared-comp-req deduped
+    const fbComp = rootConv.resolvedCalls.find((c) => c.reqId === 'fallback-comp-req');
+    assert.equal(fbComp.model, 'Gemini 4 Hydrogen (Extra High)');
+
+    const leafConv = first.conversations.find((c) => c.cid === leafBtwId);
+    assert.equal(leafConv.projectName, 'deep-proj'); // 2-hop inheritance from root
+
+    // Delete leaf DB and confirm prune removes it from subsequent collection
+    fs.unlinkSync(leafDbPath);
+    const second = await collectAllConversations({ dataDir, homeDir: tmpHome, force: false });
+    assert.equal(second.conversations.length, 2);
+    assert.equal(second.conversations.some((c) => c.cid === leafBtwId), false);
+  } finally {
+    fs.rmSync(tmpHome, { recursive: true, force: true });
+  }
+});

@@ -45,16 +45,86 @@ export const HOST_THEME_SNAPSHOT_EXPR = `(() => {
       if (v) vars[k] = v;
     }
     if (!vars['--accent'] && vars['--primary']) vars['--accent'] = vars['--primary'];
+
+    const srgbTransfer = (lin) => {
+      const c = Math.max(0, Math.min(1, lin));
+      return c <= 0.0031308 ? 12.92 * c : 1.055 * Math.pow(c, 1 / 2.4) - 0.055;
+    };
+    const parseLum = (raw) => {
+      const s = String(raw || '').trim();
+      if (!s || s === 'transparent') return null;
+      if (/^#[0-9a-fA-F]{3,8}$/.test(s)) {
+        let r, g, b, a = 1;
+        if (s.length === 4 || s.length === 5) {
+          r = parseInt(s[1] + s[1], 16) / 255;
+          g = parseInt(s[2] + s[2], 16) / 255;
+          b = parseInt(s[3] + s[3], 16) / 255;
+          if (s.length === 5) a = parseInt(s[4] + s[4], 16) / 255;
+        } else if (s.length === 7 || s.length === 9) {
+          r = parseInt(s.slice(1, 3), 16) / 255;
+          g = parseInt(s.slice(3, 5), 16) / 255;
+          b = parseInt(s.slice(5, 7), 16) / 255;
+          if (s.length === 9) a = parseInt(s.slice(7, 9), 16) / 255;
+        } else return null;
+        return a <= 0 ? null : 0.2126 * r + 0.7152 * g + 0.0722 * b;
+      }
+      const mRgb = /^rgba?\\(\\s*([\\d.]+%?)\\s*[,\\s]\\s*([\\d.]+%?)\\s*[,\\s]\\s*([\\d.]+%?)(?:\\s*[,/]\\s*([\\d.]+%?))?/i.exec(s);
+      if (mRgb) {
+        if (mRgb[4] !== undefined) {
+          const av = mRgb[4].endsWith('%') ? parseFloat(mRgb[4]) / 100 : Number(mRgb[4]);
+          if (Number.isFinite(av) && av <= 0) return null;
+        }
+        const to01 = (v) => Math.max(0, Math.min(1, v.endsWith('%') ? parseFloat(v) / 100 : Number(v) / 255));
+        const lum = 0.2126 * to01(mRgb[1]) + 0.7152 * to01(mRgb[2]) + 0.0722 * to01(mRgb[3]);
+        return Number.isFinite(lum) ? lum : null;
+      }
+      const mColor = /^color\\(\\s*[a-z0-9-]+\\s+([\\d.]+%?)\\s+([\\d.]+%?)\\s+([\\d.]+%?)/i.exec(s);
+      if (mColor) {
+        const to01 = (v) => Math.max(0, Math.min(1, v.endsWith('%') ? parseFloat(v) / 100 : Number(v)));
+        const lum = 0.2126 * to01(mColor[1]) + 0.7152 * to01(mColor[2]) + 0.0722 * to01(mColor[3]);
+        return Number.isFinite(lum) ? lum : null;
+      }
+      const mOklch = /^oklch\\(\\s*([\\d.]+%?)\\s+([\\d.]+%?)\\s+([-\\d.]+)(deg|rad|turn|grad)?/i.exec(s);
+      if (mOklch) {
+        const L = mOklch[1].endsWith('%') ? parseFloat(mOklch[1]) / 100 : Number(mOklch[1]);
+        const C = mOklch[2].endsWith('%') ? (parseFloat(mOklch[2]) / 100) * 0.4 : Number(mOklch[2]);
+        let hRad = (Number(mOklch[3]) * Math.PI) / 180;
+        const unit = (mOklch[4] || 'deg').toLowerCase();
+        if (unit === 'rad') hRad = Number(mOklch[3]);
+        else if (unit === 'turn') hRad = Number(mOklch[3]) * Math.PI * 2;
+        else if (unit === 'grad') hRad = (Number(mOklch[3]) * Math.PI) / 200;
+        const a = C * Math.cos(hRad);
+        const b = C * Math.sin(hRad);
+        const l_ = L + 0.3963377774 * a + 0.2158037573 * b;
+        const m_ = L - 0.1055613458 * a - 0.0638541728 * b;
+        const s_ = L - 0.0894841775 * a - 1.291485548 * b;
+        const l = l_ * l_ * l_;
+        const m = m_ * m_ * m_;
+        const sv = s_ * s_ * s_;
+        const r = srgbTransfer(4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * sv);
+        const g = srgbTransfer(-1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * sv);
+        const bl = srgbTransfer(-0.0041960863 * l - 0.7034186147 * m + 1.707614701 * sv);
+        const lum = 0.2126 * r + 0.7152 * g + 0.0722 * bl;
+        return Number.isFinite(lum) ? lum : null;
+      }
+      const mOklab = /^oklab\\(\\s*([\\d.]+%?)/i.exec(s);
+      if (mOklab) {
+        const L = mOklab[1].endsWith('%') ? parseFloat(mOklab[1]) / 100 : Number(mOklab[1]);
+        return Number.isFinite(L) ? Math.max(0, Math.min(1, L)) : null;
+      }
+      const mLab = /^(?:lab|lch)\\(\\s*([\\d.]+%?)/i.exec(s);
+      if (mLab) {
+        const L = parseFloat(mLab[1]);
+        return Number.isFinite(L) ? Math.max(0, Math.min(1, L / 100)) : null;
+      }
+      return null;
+    };
+
     let isDark = null;
     const bgColor = (bcs && bcs.backgroundColor) || (hcs && hcs.backgroundColor) || '';
-    const nums = (bgColor.match(/[\\d.]+/g) || []).map(Number);
-    const hasAlphaZero = nums.length >= 4 && nums[3] === 0;
-    if (nums.length >= 3 && !hasAlphaZero) {
-      const scale = bgColor.startsWith('color(') ? 1 : 255;
-      const r = nums[0] / scale;
-      const g = nums[1] / scale;
-      const b = nums[2] / scale;
-      isDark = 0.2126 * r + 0.7152 * g + 0.0722 * b < 0.5;
+    const lum = parseLum(bgColor) ?? parseLum(vars['--background'] || '');
+    if (lum !== null) {
+      isDark = lum < 0.5;
     }
     if (isDark === null && docEl) {
       const modeAttr = docEl.getAttribute('data-ag-theme-mode');
@@ -252,495 +322,6 @@ export const HOST_THEME_WATCHER_INSTALL_EXPR = `(() => {
   } catch {}
 })()`;
 
-export const HOST_APPEARANCE_ROW_INSTALL_EXPR = `(() => {
-  try {
-    const prev = window.__ag_diag_appearance_row_v1;
-    if (prev && typeof prev.stop === 'function') {
-      try { prev.stop(); } catch {}
-    }
-
-    const STYLE_ID = 'ag-diag-host-upd-style';
-    const ROW_ATTR = 'data-ag-diag-update-row';
-    const DRAWER_ATTR = 'data-ag-diag-update-drawer';
-    const DIAG_IFRAME_SEL = 'iframe[src^="plugin://chuanban-diag--"]';
-
-    const pendingMap = (window.__ag_diag_host_rpc_pending_v1 = window.__ag_diag_host_rpc_pending_v1 || new Map());
-    if (!window.__ag_on_diag_rpc || !window.__ag_on_diag_rpc.__agDiagMux) {
-      const prevHandler = typeof window.__ag_on_diag_rpc === 'function' ? window.__ag_on_diag_rpc : null;
-      const mux = function (reqId, reply) {
-        const entry = pendingMap.get(String(reqId || ''));
-        if (entry) {
-          pendingMap.delete(String(reqId || ''));
-          clearTimeout(entry.timer);
-          if (reply && reply.ok) entry.resolve(reply.data);
-          else entry.reject(new Error(reply?.error || 'diag_rpc_failed'));
-          return;
-        }
-        if (prevHandler) {
-          try { prevHandler(reqId, reply); } catch {}
-        }
-      };
-      mux.__agDiagMux = true;
-      window.__ag_on_diag_rpc = mux;
-    }
-
-    const callDiagRpc = (method, params = {}, timeoutMs = 20000) =>
-      new Promise((resolve, reject) => {
-        if (typeof window.__agDiagRpc !== 'function') {
-          reject(new Error('diag_rpc_unavailable'));
-          return;
-        }
-        const reqId = 'host_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 8);
-        const timer = setTimeout(() => {
-          pendingMap.delete(reqId);
-          reject(new Error('diag_rpc_timeout'));
-        }, timeoutMs);
-        pendingMap.set(reqId, { resolve, reject, timer });
-        try {
-          window.__agDiagRpc(JSON.stringify({ reqId, method, params }));
-        } catch (err) {
-          clearTimeout(timer);
-          pendingMap.delete(reqId);
-          reject(err);
-        }
-      });
-
-    if (!document.getElementById(STYLE_ID) && document.head) {
-      const stEl = document.createElement('style');
-      stEl.id = STYLE_ID;
-      stEl.textContent = [
-        '@keyframes ag-diag-host-spin { to { transform: rotate(360deg); } }',
-        '.ag-diag-host-spin { animation: ag-diag-host-spin 0.8s linear infinite; display: inline-block; flex-shrink: 0; vertical-align: -1px; }',
-        ':where([data-ag-diag-update-row="1"]) { border-top: 1px solid color-mix(in srgb, var(--border, rgba(128,128,128,0.22)) 65%, transparent); }',
-        ':where([data-ag-diag-update-row="1"] .ag-patch-update-btn) { display: inline-flex; align-items: center; gap: 5px; }',
-        ':where([data-ag-diag-update-row="1"]:not(.styled-by-patch)) .ag-patch-update-label { font-size: 13px; font-weight: 500; color: var(--foreground, #fafafa); }',
-        ':where([data-ag-diag-update-row="1"] .ag-patch-ver-badge) { display: inline-flex; align-items: center; padding: 1px 7px; border-radius: 999px; font-size: 11px; font-weight: 600; font-variant-numeric: tabular-nums; }',
-        ':where([data-ag-diag-update-row="1"] .ag-patch-update-btn) { font-size: 12px; padding: 4px 10px; border-radius: 7px; border: 1px solid var(--border, rgba(128,128,128,0.28)); background: transparent; color: var(--foreground, inherit); cursor: pointer; }',
-        ':where([data-ag-diag-update-row="1"] .ag-patch-update-btn--primary) { background: var(--primary, #2F71E3); border-color: var(--primary, #2F71E3); color: var(--primary-foreground, #fff); }'
-      ].join('\\n');
-      document.head.appendChild(stEl);
-    }
-
-    const SPIN_SVG =
-      '<svg class="ag-diag-host-spin" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/></svg>';
-
-    let stopped = false;
-    let currentStatus = null;
-    let changelogOpen = false;
-    let checkTimer = 0;
-    let activeCard = null;
-    let cardObserver = null;
-
-    const isEn = () => document.documentElement?.getAttribute('data-ag-lang') === 'en';
-
-    const fmtChecked = (iso, en) => {
-      if (!iso) return en ? 'Not checked yet' : '尚未检查';
-      const ms = Date.parse(iso);
-      if (!Number.isFinite(ms)) return en ? 'Not checked yet' : '尚未检查';
-      const d = new Date(ms);
-      const p = (n) => String(n).padStart(2, '0');
-      const stamp = d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()) + ' ' + p(d.getHours()) + ':' + p(d.getMinutes());
-      return (en ? 'Last checked: ' : '上次检查: ') + stamp;
-    };
-
-    const fmtBytes = (bytes) => {
-      const n = Number(bytes) || 0;
-      if (!n) return '';
-      if (n >= 1024 * 1024) return (n / (1024 * 1024)).toFixed(1) + ' MB';
-      return Math.max(1, Math.round(n / 1024)) + ' KB';
-    };
-
-    const forwardToDiagFrames = (st) => {
-      try {
-        const frames = document.querySelectorAll(DIAG_IFRAME_SEL);
-        for (let i = 0; i < frames.length; i++) {
-          const cw = frames[i].contentWindow;
-          if (cw) cw.postMessage({ type: 'chuanban-diag:update-status', payload: st }, '*');
-        }
-      } catch {}
-    };
-
-    const findAnchorOnSettingsCard = () => {
-      const patchRow = document.querySelector('[data-ag-patch-update-row="1"]');
-      if (patchRow && patchRow.parentElement) {
-        const card = patchRow.parentElement;
-        const patchDrawer = card.querySelector('[data-ag-patch-update-drawer="1"]');
-        const baseCls = String(patchRow.className || '').replace(/\\bag-patch-update-row--stacked\\b/g, '').trim() ||
-          'py-2 px-3 w-full bg-transparent flex justify-between gap-4 items-center';
-        return { card, afterEl: patchDrawer || patchRow, baseCls };
-      }
-      const modal = document.querySelector('.settings-modal-container, [role="dialog"]');
-      if (!modal) return null;
-      const langRow = modal.querySelector('[data-ag-lang-row="1"], [data-ag-sys-follow-row="1"]');
-      if (langRow && langRow.parentElement) {
-        return {
-          card: langRow.parentElement,
-          afterEl: langRow.parentElement.lastElementChild,
-          baseCls: String(langRow.className || 'py-2 px-3 w-full bg-transparent flex justify-between gap-4 items-center')
-        };
-      }
-      const grp = modal.querySelector('[data-ag-theme-toggle-group="1"]');
-      if (grp) {
-        let row = grp.parentElement;
-        while (row && row.parentElement && row.parentElement !== modal && !row.parentElement.className?.includes('rounded')) {
-          row = row.parentElement;
-        }
-        if (row && row.parentElement) {
-          return {
-            card: row.parentElement,
-            afterEl: row.parentElement.lastElementChild,
-            baseCls: 'py-2 px-3 w-full bg-transparent flex justify-between gap-4 items-center'
-          };
-        }
-      }
-      return null;
-    };
-
-    const triggerCheck = async () => {
-      if (currentStatus?.checking || currentStatus?.upgrading) return;
-      currentStatus = { ...(currentStatus || {}), checking: true, error: '' };
-      renderAppearanceRow();
-      try {
-        const next = await callDiagRpc('checkUpdate', {}, 20000);
-        if (next && typeof next === 'object') {
-          currentStatus = { ...next, checking: false, upgrading: false };
-          forwardToDiagFrames(currentStatus);
-        }
-      } catch (err) {
-        currentStatus = { ...(currentStatus || {}), checking: false, error: err?.message || String(err) };
-      }
-      renderAppearanceRow();
-    };
-
-    const triggerUpgrade = async () => {
-      if (currentStatus?.checking || currentStatus?.upgrading) return;
-      currentStatus = { ...(currentStatus || {}), upgrading: true, error: '' };
-      renderAppearanceRow();
-      try {
-        const res = await callDiagRpc('performUpgrade', {}, 60000);
-        if (res?.status && typeof res.status === 'object') {
-          currentStatus = { ...res.status, upgrading: false, checking: false };
-        } else {
-          currentStatus = { ...(currentStatus || {}), upgrading: false, checking: false };
-        }
-        if (res && !res.ok) {
-          currentStatus.error = res.error || res.reason || 'upgrade_failed';
-        } else if (res?.upgraded && res.toVersion) {
-          currentStatus.currentVersion = res.toVersion;
-          currentStatus.updateAvailable = false;
-        }
-        forwardToDiagFrames(currentStatus);
-      } catch (err) {
-        currentStatus = { ...(currentStatus || {}), upgrading: false, error: err?.message || String(err) };
-      }
-      renderAppearanceRow();
-    };
-
-    const renderAppearanceRow = () => {
-      if (stopped) return;
-      const found = findAnchorOnSettingsCard();
-      if (!found || !found.card) {
-        if (cardObserver) {
-          cardObserver.disconnect();
-          cardObserver = null;
-          activeCard = null;
-        }
-        return;
-      }
-      const { card, afterEl, baseCls } = found;
-      if (activeCard !== card) {
-        if (cardObserver) cardObserver.disconnect();
-        activeCard = card;
-        cardObserver = new MutationObserver(scheduleSync);
-        cardObserver.observe(card, { childList: true });
-      }
-      if (!currentStatus) {
-        callDiagRpc('getUpdateStatus', {}, 5000)
-          .then((st) => {
-            if (st && typeof st === 'object') {
-              currentStatus = st;
-              renderAppearanceRow();
-            }
-          })
-          .catch(() => {});
-      }
-
-      let row = card.querySelector('[' + ROW_ATTR + '="1"]');
-      let drawer = card.querySelector('[' + DRAWER_ATTR + '="1"]');
-      if (!row) {
-        row = document.createElement('div');
-        row.setAttribute(ROW_ATTR, '1');
-        row.setAttribute('data-ag-plugin-ui', '1');
-        row.setAttribute('data-ag-no-i18n', '1');
-      }
-      if (!drawer) {
-        drawer = document.createElement('div');
-        drawer.setAttribute(DRAWER_ATTR, '1');
-        drawer.setAttribute('data-ag-plugin-ui', '1');
-        drawer.setAttribute('data-ag-no-i18n', '1');
-      }
-
-      if (afterEl && afterEl.parentElement === card) {
-        if (afterEl.nextSibling !== row) card.insertBefore(row, afterEl.nextSibling);
-      } else if (row.parentElement !== card) {
-        card.appendChild(row);
-      }
-      if (drawer.parentElement !== card || row.nextSibling !== drawer) {
-        card.insertBefore(drawer, row.nextSibling);
-      }
-
-      const st = currentStatus || { currentVersion: '2.1.0', latestVersion: '', updateAvailable: false, checkedAt: null, changelog: [] };
-      const en = isEn();
-      const curVer = String(st.currentVersion || '2.1.0').replace(/^v/i, '');
-      const latVer = String(st.latestVersion || curVer).replace(/^v/i, '');
-      const hasActiveUpdate = Boolean(st.updateAvailable && st.latestVersion && !st.incompatibleNode);
-      const clItems = Array.isArray(st.changelog) ? st.changelog : [];
-      const hasChangelog = clItems.length > 0;
-
-      const sig = JSON.stringify({
-        en,
-        curVer,
-        latVer,
-        avail: hasActiveUpdate,
-        incompat: Boolean(st.incompatibleNode),
-        chk: Boolean(st.checking),
-        upg: Boolean(st.upgrading),
-        err: st.error || '',
-        cat: st.checkedAt || '',
-        clLen: clItems.length,
-        open: changelogOpen
-      });
-      if (row.getAttribute('data-ag-diag-update-sig') === sig) return;
-      row.setAttribute('data-ag-diag-update-sig', sig);
-
-      row.className = hasActiveUpdate ? baseCls + ' ag-patch-update-row--stacked' : baseCls;
-      row.innerHTML = '';
-      drawer.innerHTML = '';
-      drawer.hidden = !(hasActiveUpdate && hasChangelog && changelogOpen);
-
-      const titleText = en ? 'Quota & Diagnostics' : '额度与诊断插件';
-      const busy = Boolean(st.checking || st.upgrading);
-
-      const makeCheckBtn = (ghost) => {
-        const btn = document.createElement('button');
-        btn.type = 'button';
-        btn.className = 'ag-patch-update-btn' + (ghost ? ' ag-patch-update-btn--ghost' : '');
-        btn.disabled = busy;
-        btn.innerHTML = st.checking
-          ? SPIN_SVG + '<span>' + (en ? 'Checking…' : '检查中…') + '</span>'
-          : '<span>' + (en ? 'Check Update' : '检查更新') + '</span>';
-        btn.addEventListener('click', (ev) => {
-          ev.preventDefault();
-          ev.stopPropagation();
-          void triggerCheck();
-        });
-        return btn;
-      };
-
-      if (hasActiveUpdate) {
-        const head = document.createElement('div');
-        head.className = 'ag-patch-update-head';
-
-        const titleWrap = document.createElement('div');
-        titleWrap.className = 'ag-patch-update-title-wrap';
-        const lbl = document.createElement('span');
-        lbl.className = 'ag-patch-update-label';
-        lbl.textContent = titleText;
-        const badge = document.createElement('span');
-        badge.className = 'ag-patch-ver-badge is-available';
-        badge.textContent = 'v' + curVer + ' → v' + latVer;
-        titleWrap.appendChild(lbl);
-        titleWrap.appendChild(badge);
-        head.appendChild(titleWrap);
-
-        const desc = document.createElement('div');
-        desc.className = 'ag-patch-update-desc';
-        const parts = [];
-        const sz = fmtBytes(st.bundleBytes);
-        if (sz) parts.push(sz);
-        parts.push('GitHub Releases');
-        parts.push(en ? 'No client restart needed' : '支持免重启热更新');
-        desc.textContent = parts.join(' · ');
-
-        const actions = document.createElement('div');
-        actions.className = 'ag-patch-update-actions';
-
-        const upgBtn = document.createElement('button');
-        upgBtn.type = 'button';
-        upgBtn.className = 'ag-patch-update-btn ag-patch-update-btn--primary';
-        upgBtn.disabled = busy;
-        upgBtn.innerHTML = st.upgrading
-          ? SPIN_SVG + '<span>' + (en ? 'Updating…' : '更新中…') + '</span>'
-          : '<span>' + (en ? 'Hot Update' : '立即热更新') + '</span>';
-        upgBtn.addEventListener('click', (ev) => {
-          ev.preventDefault();
-          ev.stopPropagation();
-          void triggerUpgrade();
-        });
-        actions.appendChild(upgBtn);
-
-        if (hasChangelog) {
-          const clBtn = document.createElement('button');
-          clBtn.type = 'button';
-          clBtn.className = 'ag-patch-update-btn';
-          clBtn.textContent = changelogOpen ? (en ? 'Hide Notes' : '收起日志') : en ? 'Changelog' : '更新日志';
-          clBtn.addEventListener('click', (ev) => {
-            ev.preventDefault();
-            ev.stopPropagation();
-            changelogOpen = !changelogOpen;
-            row.removeAttribute('data-ag-diag-update-sig');
-            renderAppearanceRow();
-          });
-          actions.appendChild(clBtn);
-        }
-
-        if (st.releaseUrl) {
-          const relBtn = document.createElement('button');
-          relBtn.type = 'button';
-          relBtn.className = 'ag-patch-update-btn';
-          relBtn.textContent = en ? 'Release Page' : '发行说明';
-          relBtn.addEventListener('click', (ev) => {
-            ev.preventDefault();
-            ev.stopPropagation();
-            try { window.open(st.releaseUrl, '_blank', 'noopener,noreferrer'); } catch {}
-          });
-          actions.appendChild(relBtn);
-        }
-
-        actions.appendChild(makeCheckBtn(true));
-        row.appendChild(head);
-        row.appendChild(desc);
-        row.appendChild(actions);
-
-        if (st.error) {
-          const errLine = document.createElement('div');
-          errLine.className = 'ag-patch-update-error';
-          errLine.textContent = (en ? 'Update failed: ' : '更新失败: ') + st.error;
-          row.appendChild(errLine);
-        }
-
-        if (hasChangelog && changelogOpen) {
-          drawer.hidden = false;
-          const ul = document.createElement('ul');
-          ul.className = 'ag-patch-update-cl-list';
-          for (const item of clItems.slice(0, 6)) {
-            const li = document.createElement('li');
-            li.textContent = item;
-            ul.appendChild(li);
-          }
-          drawer.appendChild(ul);
-        }
-      } else {
-        const leftCol = document.createElement('div');
-        leftCol.className = 'ag-patch-update-left flex-1 flex flex-col gap-0.5';
-
-        const titleWrap = document.createElement('div');
-        titleWrap.className = 'ag-patch-update-title-wrap';
-        const lbl = document.createElement('span');
-        lbl.className = 'ag-patch-update-label';
-        lbl.textContent = titleText;
-        const badge = document.createElement('span');
-        badge.className = 'ag-patch-ver-badge ' + (st.incompatibleNode ? 'is-ignored' : 'is-ok');
-        badge.textContent = st.incompatibleNode
-          ? 'v' + curVer + ' → v' + latVer + (en ? ' · Node too old' : ' · 需升级 Node')
-          : 'v' + curVer + ' · ' + (en ? 'Up to date' : '已是最新');
-        titleWrap.appendChild(lbl);
-        titleWrap.appendChild(badge);
-        leftCol.appendChild(titleWrap);
-
-        const desc = document.createElement('div');
-        desc.className = 'ag-patch-update-desc';
-        desc.textContent = st.checking
-          ? en ? 'Checking GitHub Releases…' : '正在检查 GitHub Releases…'
-          : st.incompatibleNode
-            ? (en ? 'Requires Node >= ' : '需 Node >= ') + (st.minNodeVersion || '22.13.0')
-            : fmtChecked(st.checkedAt, en);
-        leftCol.appendChild(desc);
-
-        if (st.error) {
-          const errLine = document.createElement('div');
-          errLine.className = 'ag-patch-update-error';
-          errLine.textContent = (en ? 'Check failed: ' : '检查失败: ') + st.error;
-          leftCol.appendChild(errLine);
-        }
-
-        const rightCol = document.createElement('div');
-        rightCol.className = 'ag-patch-update-right shrink-0 flex items-center gap-1.5';
-        rightCol.appendChild(makeCheckBtn(false));
-
-        row.appendChild(leftCol);
-        row.appendChild(rightCol);
-      }
-    };
-
-    const scheduleSync = () => {
-      if (stopped) return;
-      if (checkTimer) clearTimeout(checkTimer);
-      requestAnimationFrame(renderAppearanceRow);
-      checkTimer = setTimeout(() => {
-        checkTimer = 0;
-        renderAppearanceRow();
-      }, 90);
-    };
-
-    const onClickSync = () => {
-      if (stopped) return;
-      if (activeCard || document.querySelector('.settings-modal-container, [role="dialog"]')) {
-        scheduleSync();
-        return;
-      }
-      if (checkTimer) clearTimeout(checkTimer);
-      checkTimer = setTimeout(() => {
-        checkTimer = 0;
-        if (document.querySelector('.settings-modal-container, [role="dialog"]')) {
-          renderAppearanceRow();
-        }
-      }, 120);
-    };
-
-    const onKeyDown = (ev) => {
-      if ((ev.ctrlKey || ev.metaKey) && ev.key === ',') scheduleSync();
-    };
-
-    const bodyObs = new MutationObserver(scheduleSync);
-    if (document.body) {
-      bodyObs.observe(document.body, { childList: true });
-    }
-    document.addEventListener('click', onClickSync, true);
-    document.addEventListener('keydown', onKeyDown, true);
-
-    window.__ag_diag_on_update_status = (st) => {
-      if (!st || typeof st !== 'object') return;
-      currentStatus = { ...(currentStatus || {}), ...st };
-      forwardToDiagFrames(currentStatus);
-      renderAppearanceRow();
-    };
-
-    window.__ag_diag_appearance_row_v1 = {
-      refresh: renderAppearanceRow,
-      stop() {
-        stopped = true;
-        if (checkTimer) clearTimeout(checkTimer);
-        bodyObs.disconnect();
-        if (cardObserver) cardObserver.disconnect();
-        document.removeEventListener('click', onClickSync, true);
-        document.removeEventListener('keydown', onKeyDown, true);
-        document.querySelectorAll('[' + ROW_ATTR + '="1"], [' + DRAWER_ATTR + '="1"]').forEach((el) => el.remove());
-        const stEl = document.getElementById(STYLE_ID);
-        if (stEl) stEl.remove();
-        window.__ag_diag_on_update_status = null;
-      }
-    };
-
-    scheduleSync();
-    callDiagRpc('getUpdateStatus', {}, 5000)
-      .then((st) => {
-        if (st && typeof st === 'object') window.__ag_diag_on_update_status(st);
-      })
-      .catch(() => {});
-  } catch {}
-})()`;
-
 const HOST_PROBE_EXPRESSION = `(function(){
   try {
     var loc = window.location;
@@ -849,6 +430,12 @@ function isAllowedTarget(t) {
   return ALLOWED_ORIGINS.some((prefix) => url.startsWith(prefix));
 }
 
+function escapeInlineJsonLiteral(val) {
+  return JSON.stringify(JSON.stringify(val))
+    .replace(/\u2028/g, '\\u2028')
+    .replace(/\u2029/g, '\\u2029');
+}
+
 export class CdpDiagBridge {
   constructor({ onRpc, onLog } = {}) {
     this.onRpc = onRpc;
@@ -872,7 +459,7 @@ export class CdpDiagBridge {
     for (const k of Object.keys(snap.vars).sort()) {
       if (!/^--[a-z0-9-]+$/i.test(k)) continue;
       const v = String(snap.vars[k] ?? '').trim();
-      if (!v || /[;{}]/.test(v)) continue;
+      if (!v || /[;{}]|url\s*\(|expression\s*\(/i.test(v)) continue;
       cleanVars[k] = v;
     }
     const isDark = Boolean(snap.isDark);
@@ -987,7 +574,14 @@ export class CdpDiagBridge {
         }
       };
 
-      const ws = new WebSocket(wsUrl);
+      let ws;
+      try {
+        ws = new WebSocket(wsUrl);
+      } catch {
+        finish(false);
+        return;
+      }
+
       let nextCmdId = 1;
       const pending = new Map();
       const send = (method, params = {}, timeoutMs = 5000) =>
@@ -1021,11 +615,17 @@ export class CdpDiagBridge {
       };
       this.sessions.set(target.id, session);
 
-      const detachNonHost = (backoffMs = 15000) => {
-        this.skippedTargets.set(target.id, Date.now() + backoffMs);
+      const cleanupSession = () => {
+        for (const cb of pending.values()) cb(null);
+        pending.clear();
         if (this.sessions.get(target.id) === session) {
           this.sessions.delete(target.id);
         }
+      };
+
+      const detachNonHost = (backoffMs = 15000) => {
+        this.skippedTargets.set(target.id, Date.now() + backoffMs);
+        cleanupSession();
         try {
           ws.close();
         } catch {}
@@ -1062,10 +662,6 @@ export class CdpDiagBridge {
         await send('Runtime.addBinding', { name: '__agDiagTheme' });
         await send('Runtime.evaluate', {
           expression: HOST_THEME_WATCHER_INSTALL_EXPR,
-          returnByValue: false
-        });
-        await send('Runtime.evaluate', {
-          expression: HOST_APPEARANCE_ROW_INSTALL_EXPR,
           returnByValue: false
         });
         await send('Runtime.evaluate', {
@@ -1116,10 +712,7 @@ export class CdpDiagBridge {
               reply = { ok: false, error: err?.message || String(err) };
             }
             if (ws.readyState !== WebSocket.OPEN) return;
-            const jsonStr = JSON.stringify(reply);
-            const safeLiteral = JSON.stringify(jsonStr)
-              .replace(/\u2028/g, '\\u2028')
-              .replace(/\u2029/g, '\\u2029');
+            const safeLiteral = escapeInlineJsonLiteral(reply);
             await send('Runtime.evaluate', {
               expression: `if (typeof window.__ag_on_diag_rpc === 'function') { window.__ag_on_diag_rpc(${JSON.stringify(reqId)}, JSON.parse(${safeLiteral})); }`,
               returnByValue: false
@@ -1130,16 +723,13 @@ export class CdpDiagBridge {
 
       ws.addEventListener('close', () => {
         clearTimeout(timer);
-        for (const cb of pending.values()) cb(null);
-        pending.clear();
-        if (this.sessions.get(target.id) === session) {
-          this.sessions.delete(target.id);
-        }
+        cleanupSession();
         finish(false);
       });
 
       ws.addEventListener('error', () => {
         clearTimeout(timer);
+        cleanupSession();
         finish(false);
       });
     });
@@ -1223,8 +813,8 @@ export class CdpDiagBridge {
 
   async broadcastUpdateStatus(statusPayload) {
     if (!statusPayload || typeof statusPayload !== 'object') return;
-    const jsonLit = JSON.stringify(statusPayload);
-    const expr = `if (typeof window.__ag_diag_on_update_status === 'function') { window.__ag_diag_on_update_status(${jsonLit}); }`;
+    const safeLiteral = escapeInlineJsonLiteral(statusPayload);
+    const expr = `if (typeof window.__ag_diag_on_update_status === 'function') { window.__ag_diag_on_update_status(JSON.parse(${safeLiteral})); }`;
     const tasks = [];
     for (const s of this.sessions.values()) {
       if (s.hostConfirmed && s.ws?.readyState === WebSocket.OPEN && typeof s.send === 'function') {

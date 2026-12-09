@@ -1,5 +1,5 @@
 import { DEFAULT_DIAG_CONFIG } from './config.mjs';
-import { estimateCacheWasteUsd, estimateCallCost } from './pricing.mjs';
+import { estimateCacheWasteUsd, estimateCallCost, getModelContextWindow } from './pricing.mjs';
 
 const analyzedConvCache = new Map();
 const searchHayMap = new WeakMap();
@@ -105,6 +105,8 @@ export function analyzeConversationCalls(
     const totalTok = inTok + cacheRead + outTok;
     const cacheRate = ctxTok > 0 ? cacheRead / ctxTok : null;
     const cost = estimateCallCost({ inTok, cacheRead, outTok, model: c.model, pool: c.pool }, pricingCustomEntries);
+    const ctxLimitTok = getModelContextWindow(c.model, c.pool);
+    const ctxUtilPct = ctxLimitTok ? Math.round((ctxTok / ctxLimitTok) * 1000) / 10 : null;
 
     if (ev.type === 'compaction_call') {
       const deltaSec = prevAnyTs > 0 && c.ts >= prevAnyTs ? c.ts - prevAnyTs : null;
@@ -123,11 +125,15 @@ export function analyzeConversationCalls(
         thinkTok,
         respTok,
         ctxTok,
+        ctxLimitTok,
+        ctxUtilPct,
+        prevCtxTok: null,
         totalTok,
         cacheRate,
         deltaSec,
         diagStatus: 'compaction',
         diagReason: '',
+        dropHintCode: '',
         prevCacheRate: null,
         lostCacheTok: 0,
         wasteUsd: 0,
@@ -146,6 +152,7 @@ export function analyzeConversationCalls(
     const deltaSec = prevRegular && prevRegular.ts > 0 && c.ts >= prevRegular.ts ? c.ts - prevRegular.ts : null;
     let diagStatus = 'normal';
     let diagReason = '';
+    let dropHintCode = '';
     let prevCacheRate = null;
     let lostCacheTok = 0;
     let wasteUsd = 0;
@@ -167,12 +174,26 @@ export function analyzeConversationCalls(
       const sharpDrop =
         prevRegular.cacheRate !== null && prevRegular.cacheRate - cacheRate >= maxDropPct;
       if (lowHit || sharpDrop) {
-        diagStatus = 'cache_drop';
-        diagReason = lowHit && sharpDrop ? 'low_and_drop' : sharpDrop ? 'sharp_drop' : 'low_hit';
-        prevCacheRate = prevRegular.cacheRate;
         const expectedCacheBaseline = Math.min(prevRegular.ctxTok, ctxTok);
-        lostCacheTok = Math.min(inTok, Math.max(0, expectedCacheBaseline - cacheRead));
-        wasteUsd = estimateCacheWasteUsd(lostCacheTok, cost.rate);
+        const candLostCacheTok = Math.min(inTok, Math.max(0, expectedCacheBaseline - cacheRead));
+        if (candLostCacheTok > 0) {
+          diagStatus = 'cache_drop';
+          diagReason = lowHit && sharpDrop ? 'low_and_drop' : sharpDrop ? 'sharp_drop' : 'low_hit';
+          prevCacheRate = prevRegular.cacheRate;
+          lostCacheTok = candLostCacheTok;
+          wasteUsd = estimateCacheWasteUsd(lostCacheTok, cost.rate);
+          if (deltaSec >= Math.max(180, Math.round(maxIntervalSec * 0.75))) {
+            dropHintCode = 'near_ttl';
+          } else if (cacheRead === 0 || cacheRate < 0.05) {
+            dropHintCode = 'prefix_reset';
+          } else if (prevRegular.ctxTok > 0 && Math.abs(ctxTok - prevRegular.ctxTok) / prevRegular.ctxTok >= 0.25) {
+            dropHintCode = 'ctx_shift';
+          } else {
+            dropHintCode = 'partial_invalidation';
+          }
+        } else if (lowHit) {
+          diagReason = 'context_expansion';
+        }
       }
     }
 
@@ -191,11 +212,15 @@ export function analyzeConversationCalls(
       thinkTok,
       respTok,
       ctxTok,
+      ctxLimitTok,
+      ctxUtilPct,
+      prevCtxTok: prevRegular ? prevRegular.ctxTok : null,
       totalTok,
       cacheRate,
       deltaSec,
       diagStatus,
       diagReason,
+      dropHintCode,
       prevCacheRate,
       lostCacheTok,
       wasteUsd,
@@ -244,52 +269,76 @@ function buildCompiledIndex(
 
   const dedupedEventsDesc = [];
   const convEventsDescById = new Map();
+  const rawConvEventsDescById = new Map();
   const seenReqIds = new Set();
+  const seenReqIdsByCid = new Map();
   let forkedDuplicatesFolded = 0;
 
   for (const conv of orderedConvs) {
+    const callsForAnalysis = conv.resolvedCalls || conv.rawCalls || [];
     let analyzed;
     if (conv.dbSig) {
       const mapKey = conv.dbPath || conv.cid;
-      const cacheKey = `${conv.dbSig}|${thresholdsKey}|${pricingKey}`;
+      const modelSig = [...new Set(callsForAnalysis.map((c) => `${c.model || ''}:${c.pool || ''}`))].join('|');
+      const cacheKey = `${conv.dbSig}|${thresholdsKey}|${pricingKey}|${modelSig}`;
       const hit = analyzedConvCache.get(mapKey);
       if (hit && hit.cacheKey === cacheKey) {
         analyzed = hit.analyzed;
       } else {
-        analyzed = analyzeConversationCalls(conv.resolvedCalls || conv.rawCalls || [], conv.compactionMarkers || [], {
+        analyzed = analyzeConversationCalls(callsForAnalysis, conv.compactionMarkers || [], {
           pricingCustomEntries,
           thresholds
         });
         analyzedConvCache.set(mapKey, { cacheKey, analyzed });
       }
     } else {
-      analyzed = analyzeConversationCalls(conv.resolvedCalls || conv.rawCalls || [], conv.compactionMarkers || [], {
+      analyzed = analyzeConversationCalls(callsForAnalysis, conv.compactionMarkers || [], {
         pricingCustomEntries,
         thresholds
       });
     }
 
-    const convEvents = [];
+    let cidSeen = seenReqIdsByCid.get(conv.cid);
+    if (!cidSeen) {
+      cidSeen = new Set();
+      seenReqIdsByCid.set(conv.cid, cidSeen);
+    }
+
+    const rawConvEvents = [];
+    const dedupedConvEvents = [];
     for (const item of analyzed) {
       const uiEv = toUiEvent(item, conv);
-      convEvents.push(uiEv);
+      rawConvEvents.push(uiEv);
+      if (!uiEv.reqId || !cidSeen.has(uiEv.reqId)) {
+        if (uiEv.reqId) cidSeen.add(uiEv.reqId);
+        dedupedConvEvents.push(uiEv);
+      }
       if (uiEv.reqId) {
-        const dedupeKey = `${uiEv.kind}:${uiEv.reqId}`;
-        if (seenReqIds.has(dedupeKey)) {
+        if (seenReqIds.has(uiEv.reqId)) {
           forkedDuplicatesFolded += 1;
           continue;
         }
-        seenReqIds.add(dedupeKey);
+        seenReqIds.add(uiEv.reqId);
       }
       dedupedEventsDesc.push(uiEv);
     }
-    convEvents.sort(compareEventsDesc);
-    if (convEventsDescById.has(conv.cid)) {
-      const merged = convEventsDescById.get(conv.cid).concat(convEvents);
-      merged.sort(compareEventsDesc);
-      convEventsDescById.set(conv.cid, merged);
+
+    rawConvEvents.sort(compareEventsDesc);
+    if (rawConvEventsDescById.has(conv.cid)) {
+      const mergedRaw = rawConvEventsDescById.get(conv.cid).concat(rawConvEvents);
+      mergedRaw.sort(compareEventsDesc);
+      rawConvEventsDescById.set(conv.cid, mergedRaw);
     } else {
-      convEventsDescById.set(conv.cid, convEvents);
+      rawConvEventsDescById.set(conv.cid, rawConvEvents);
+    }
+
+    dedupedConvEvents.sort(compareEventsDesc);
+    if (convEventsDescById.has(conv.cid)) {
+      const mergedDedup = convEventsDescById.get(conv.cid).concat(dedupedConvEvents);
+      mergedDedup.sort(compareEventsDesc);
+      convEventsDescById.set(conv.cid, mergedDedup);
+    } else {
+      convEventsDescById.set(conv.cid, dedupedConvEvents);
     }
   }
 
@@ -307,6 +356,7 @@ function buildCompiledIndex(
     indexKey,
     dedupedEventsDesc,
     convEventsDescById,
+    rawConvEventsDescById,
     forkedDuplicatesFolded,
     getRawEventsDesc() {
       if (rawEventsDescCache) return rawEventsDescCache;
@@ -315,7 +365,7 @@ function buildCompiledIndex(
         return rawEventsDescCache;
       }
       const all = [];
-      for (const list of convEventsDescById.values()) {
+      for (const list of rawConvEventsDescById.values()) {
         for (const ev of list) all.push(ev);
       }
       all.sort(compareEventsDesc);
@@ -342,7 +392,9 @@ export function queryDiagnosticsDataset(
     source = 'all',
     pool = 'all',
     model = 'all',
+    project = 'all',
     status = 'all',
+    sortBy = 'time_desc',
     sessionId = '',
     search = '',
     dedupeForks = true,
@@ -406,13 +458,14 @@ export function queryDiagnosticsDataset(
 
   // Select pre-sorted descending stream and early-break once ts < sinceSec
   const sourceList = sessionId
-    ? index.convEventsDescById.get(sessionId) || []
+    ? (dedupeForks ? index.convEventsDescById.get(sessionId) : index.rawConvEventsDescById.get(sessionId)) || []
     : dedupeForks
       ? index.dedupedEventsDesc
       : index.getRawEventsDesc();
 
   const modelsSet = new Set();
   const poolsSet = new Set();
+  const projectsMap = new Map();
   const searchLow = String(search || '').trim().toLowerCase();
   const finalFiltered = [];
 
@@ -442,6 +495,12 @@ export function queryDiagnosticsDataset(
     if (source !== 'all' && e.source !== source) continue;
     modelsSet.add(e.model);
     poolsSet.add(e.pool);
+    if (e.projectKey) {
+      const pAcc = projectsMap.get(e.projectKey);
+      if (pAcc) pAcc.count += 1;
+      else projectsMap.set(e.projectKey, { key: e.projectKey, name: e.projectName || e.projectKey, count: 1 });
+    }
+    if (project !== 'all' && e.projectKey !== project) continue;
     if (pool !== 'all' && e.pool !== pool) continue;
     if (model !== 'all' && e.model !== model) continue;
     if (searchLow) {
@@ -479,6 +538,20 @@ export function queryDiagnosticsDataset(
   const totalCtx = summary.inTok + summary.cacheRead;
   summary.avgCacheRate = totalCtx > 0 ? summary.cacheRead / totalCtx : null;
 
+  if (sortBy === 'cost_desc') {
+    finalFiltered.sort((a, b) => (b.costUsd - a.costUsd) || compareEventsDesc(a, b));
+  } else if (sortBy === 'waste_desc') {
+    finalFiltered.sort((a, b) => ((b.wasteUsd || 0) - (a.wasteUsd || 0)) || (b.costUsd - a.costUsd) || compareEventsDesc(a, b));
+  } else if (sortBy === 'cache_asc') {
+    finalFiltered.sort((a, b) => {
+      const ra = a.cacheRate === null || a.cacheRate === undefined ? 2 : a.cacheRate;
+      const rb = b.cacheRate === null || b.cacheRate === undefined ? 2 : b.cacheRate;
+      if (ra !== rb) return ra - rb;
+      if (b.ctxTok !== a.ctxTok) return b.ctxTok - a.ctxTok;
+      return compareEventsDesc(a, b);
+    });
+  }
+
   const safePageSize = Math.min(200, Math.max(10, Math.floor(Number(pageSize) || 20)));
   const totalItems = finalFiltered.length;
   const totalPages = Math.max(1, Math.ceil(totalItems / safePageSize));
@@ -496,7 +569,8 @@ export function queryDiagnosticsDataset(
     },
     facets: {
       models: [...modelsSet].sort((a, b) => a.localeCompare(b)),
-      pools: [...poolsSet].sort((a, b) => a.localeCompare(b))
+      pools: [...poolsSet].sort((a, b) => a.localeCompare(b)),
+      projects: [...projectsMap.values()].sort((a, b) => (b.count - a.count) || a.name.localeCompare(b.name))
     },
     items: finalFiltered.slice(offset, offset + safePageSize)
   };

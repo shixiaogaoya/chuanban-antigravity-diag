@@ -17,39 +17,58 @@ export function readBucketFraction(b) {
     if (rem.case === 'isExhausted' && rem.value) return 0;
     if (typeof rem.value === 'number') return Math.max(0, Math.min(1, rem.value));
   }
-  if (typeof b.remainingFraction === 'number') {
-    return Math.max(0, Math.min(1, b.remainingFraction));
+  const direct =
+    b.remainingFraction !== undefined
+      ? b.remainingFraction
+      : b.remaining_fraction !== undefined
+        ? b.remaining_fraction
+        : null;
+  if (direct !== null && direct !== undefined && direct !== '') {
+    const n = Number(direct);
+    if (Number.isFinite(n)) return Math.max(0, Math.min(1, n));
   }
   return null;
 }
 
 export function readResetSec(rt) {
   if (!rt) return null;
+  let sec = null;
   if (typeof rt === 'number' && Number.isFinite(rt)) {
-    return rt > 1e12 ? Math.floor(rt / 1000) : Math.floor(rt);
-  }
-  if (typeof rt === 'string') {
+    sec = rt > 1e12 ? Math.floor(rt / 1000) : Math.floor(rt);
+  } else if (typeof rt === 'string') {
     const s = rt.trim();
     if (!s) return null;
     if (/^\d+$/.test(s)) {
       const n = Number(s);
-      return n > 1e12 ? Math.floor(n / 1000) : Math.floor(n);
+      sec = n > 1e12 ? Math.floor(n / 1000) : Math.floor(n);
+    } else {
+      const ms = Date.parse(s);
+      sec = Number.isFinite(ms) ? Math.floor(ms / 1000) : null;
     }
-    const ms = Date.parse(s);
-    return Number.isFinite(ms) ? Math.floor(ms / 1000) : null;
+  } else if (typeof rt === 'object') {
+    const raw = Number(rt.seconds ?? rt.resetSec);
+    if (Number.isFinite(raw) && raw > 0) sec = Math.floor(raw);
   }
-  if (typeof rt === 'object') {
-    const sec = Number(rt.seconds ?? rt.resetSec);
-    if (Number.isFinite(sec) && sec > 0) return Math.floor(sec);
-  }
-  return null;
+  // Antigravity returns epoch 0 (1970-01-01T00:00:00Z) when a full bucket has not started its timer yet
+  if (!sec || !Number.isFinite(sec) || sec <= 86400) return null;
+  return sec;
 }
 
-export function mapGroupToPoolKey(displayName) {
-  const low = String(displayName || '').toLowerCase();
-  if (low.includes('argon')) return 'Argon';
-  if (low.includes('claude') || low.includes('gpt') || low.includes('oss')) return 'Claude';
-  return 'Gemini';
+export function mapGroupToPoolKey(displayName, description = '', buckets = []) {
+  const bucketIds = Array.isArray(buckets)
+    ? buckets.map((b) => String(b?.bucketId || b?.id || '')).join(' ')
+    : '';
+  const low = `${displayName || ''} ${description || ''} ${bucketIds}`.toLowerCase();
+  if (low.includes('claude') || low.includes('3p-') || low.includes('gpt') || low.includes('oss')) {
+    return 'Claude';
+  }
+  if (low.includes('argon') && !low.includes('gemini')) {
+    return 'Argon';
+  }
+  if (low.includes('gemini') || low.includes('orchestrator')) {
+    return 'Gemini';
+  }
+  return String(displayName || 'Other').trim() || 'Other';
 }
 
 export function normalizeQuotaGroups(rawGroups) {
@@ -57,34 +76,59 @@ export function normalizeQuotaGroups(rawGroups) {
   return rawGroups
     .filter((g) => g && typeof g === 'object')
     .map((g) => {
-      const displayName = String(g.displayName || '').trim() || 'Quota';
-      const buckets = Array.isArray(g.buckets)
-        ? g.buckets.map((b) => {
-            const bid = String(b?.bucketId || '').trim();
-            const winRaw = String(b?.window || '').toLowerCase();
-            const hay = `${winRaw} ${bid} ${b?.displayName || ''}`.toLowerCase();
-            const win = /5h|five.?hour|5.?hour/.test(hay) ? '5h' : /week|7d/.test(hay) ? 'weekly' : winRaw || 'other';
-            return {
-              bucketId: bid,
-              window: win,
-              remainingFraction: readBucketFraction(b),
-              resetSec: readResetSec(b?.resetTime ?? b?.resetSec)
-            };
-          })
-        : [];
+      const rawBuckets = Array.isArray(g.buckets) ? g.buckets : [];
+      const displayName = String(g.displayName || g.name || '').trim() || 'Quota';
+      const description = String(g.description || '').trim();
+      const buckets = rawBuckets.map((b) => {
+        const bid = String(b?.bucketId || b?.id || '').trim();
+        const bName = String(b?.displayName || b?.name || '').trim();
+        const bDesc = String(b?.description || '').trim();
+        const winRaw = String(b?.window || '').toLowerCase();
+        const hay = `${winRaw} ${bid} ${bName}`.toLowerCase();
+        const win = /5h|five.?hour|5.?hour/.test(hay)
+          ? '5h'
+          : /week|7d/.test(hay)
+            ? 'weekly'
+            : winRaw || 'other';
+        const windowSec = win === '5h' ? 5 * 3600 : win === 'weekly' ? 7 * 86400 : 0;
+        return {
+          bucketId: bid,
+          name: bName,
+          description: bDesc,
+          window: win,
+          windowSec,
+          remainingFraction: readBucketFraction(b),
+          resetSec: readResetSec(b?.resetTime ?? b?.reset_time ?? b?.resetSec)
+        };
+      });
       return {
         displayName,
-        poolKey: mapGroupToPoolKey(displayName),
+        description,
+        poolKey: mapGroupToPoolKey(displayName, description, rawBuckets),
         buckets
       };
     });
+}
+
+export function normalizeBankedResets(rawBanked) {
+  if (!Array.isArray(rawBanked)) return [];
+  return rawBanked
+    .filter((r) => r && typeof r === 'object')
+    .map((r) => ({
+      resetId: String(r?.resetId || r?.reset_id || '').trim(),
+      remainingCount: Math.max(0, Number(r?.remainingCount ?? r?.remaining_count ?? 1) || 0),
+      expiresSec: readResetSec(
+        r?.expiresAt ?? r?.expires_at ?? r?.expirationTime ?? r?.expiration_time ?? r?.expiresSec
+      )
+    }))
+    .filter((r) => r.remainingCount > 0 || r.resetId);
 }
 
 export function hasExpiredQuotaBucket(quotaState, nowSec = Math.floor(Date.now() / 1000)) {
   const groups = quotaState?.groups || [];
   for (const g of groups) {
     for (const b of g.buckets || []) {
-      if (b?.resetSec > 0 && b.resetSec <= nowSec) return true;
+      if (b?.resetSec > 86400 && b.resetSec <= nowSec) return true;
     }
   }
   return false;
@@ -188,19 +232,24 @@ export function buildHostQuotaExpression(useForce = false) {
     if (!cloudCodeService) return { ok: false, reason: 'no_service' };
 
     const summary = await cloudCodeService.retrieveUserQuotaSummary(${forceArg});
-    const groups = Array.isArray(summary?.response?.groups)
-      ? summary.response.groups
-      : Array.isArray(summary?.groups)
-        ? summary.groups
+    const respObj = summary?.response || summary || {};
+    const groups = Array.isArray(respObj.groups) ? respObj.groups : [];
+    const description = String(respObj.description || '').trim();
+    const rawBanked = Array.isArray(respObj.bankedResets)
+      ? respObj.bankedResets
+      : Array.isArray(respObj.banked_resets)
+        ? respObj.banked_resets
         : [];
 
     const rawGroups = groups.map((g) => ({
       displayName: String(g?.displayName || ''),
+      description: String(g?.description || ''),
       buckets: Array.isArray(g?.buckets)
         ? g.buckets.map((b) => ({
             bucketId: String(b?.bucketId || ''),
             window: String(b?.window || ''),
             displayName: String(b?.displayName || ''),
+            description: String(b?.description || ''),
             remaining: b?.remaining && typeof b.remaining === 'object'
               ? { case: String(b.remaining.case || ''), value: b.remaining.value }
               : null,
@@ -210,6 +259,12 @@ export function buildHostQuotaExpression(useForce = false) {
               : b?.resetTime ?? null
           }))
         : []
+    }));
+
+    const bankedResets = rawBanked.map((r) => ({
+      resetId: String(r?.resetId || r?.reset_id || ''),
+      remainingCount: Number(r?.remainingCount ?? r?.remaining_count ?? 1) || 0,
+      expiresAt: r?.expiresAt ?? r?.expires_at ?? r?.expirationTime ?? r?.expiration_time ?? null
     }));
 
     let tier = '';
@@ -223,7 +278,7 @@ export function buildHostQuotaExpression(useForce = false) {
       tier = String(u?.userTier?.name || u?.userTier?.id || u?.tierLabel || u?.planName || '').trim();
     } catch {}
 
-    return { ok: true, tier, rawGroups };
+    return { ok: true, tier, description, rawGroups, bankedResets };
   } catch (err) {
     return { ok: false, reason: 'error', error: err?.message || String(err) };
   }
@@ -234,7 +289,7 @@ export function loadCachedQuota(dataDir) {
   const cachePath = path.join(dataDir, 'quota-cache.json');
   try {
     if (!fs.existsSync(cachePath)) return null;
-    const parsed = JSON.parse(fs.readFileSync(cachePath, 'utf8'));
+    const parsed = JSON.parse(fs.readFileSync(cachePath, 'utf8').replace(/^\uFEFF/, ''));
     if (!parsed || !Array.isArray(parsed.groups)) return null;
     return parsed;
   } catch {

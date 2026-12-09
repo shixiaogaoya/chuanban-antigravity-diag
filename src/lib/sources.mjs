@@ -132,7 +132,7 @@ function queryWslRegistryDistrosAsync() {
 function readJsonSafe(filePath) {
   try {
     if (!fs.existsSync(filePath)) return null;
-    return JSON.parse(fs.readFileSync(filePath, 'utf8'));
+    return JSON.parse(fs.readFileSync(filePath, 'utf8').replace(/^\uFEFF/, ''));
   } catch {
     return null;
   }
@@ -178,8 +178,8 @@ export async function discoverWslSourceEntries() {
   }
 
   let candidateDistros = [];
-  if (persistedDistro || validEnvDistro) {
-    candidateDistros = [persistedDistro || validEnvDistro];
+  if (validEnvDistro || persistedDistro) {
+    candidateDistros = [validEnvDistro || persistedDistro];
   } else {
     candidateDistros = await queryWslRegistryDistrosAsync();
   }
@@ -227,12 +227,14 @@ export async function discoverWslSourceEntries() {
         }
         roots.push(path.join(distroRoot, 'root'));
 
+        let matchedDistro = false;
         for (const userHome of roots) {
           for (const sub of subTargets) {
             const baseDir = path.join(userHome, ...sub);
             const convDir = path.join(baseDir, 'conversations');
             if (fs.existsSync(convDir) && !seenConvDirs.has(convDir)) {
               seenConvDirs.add(convDir);
+              matchedDistro = true;
               results.push({
                 source: 'wsl',
                 label: `wsl:${distro}`,
@@ -242,7 +244,8 @@ export async function discoverWslSourceEntries() {
             }
           }
         }
-        if (checkSlow() || results.length > 0) break outer;
+        if (checkSlow()) break outer;
+        if (matchedDistro) break;
       }
     }
   } catch {
@@ -260,15 +263,28 @@ export async function discoverWslSourceEntries() {
 
 export async function discoverConversationSources(homeDir = os.homedir()) {
   const sources = [];
+  const seenDirs = new Set();
   const candidates = [
     { source: 'desktop', label: 'desktop', baseDir: path.join(homeDir, '.gemini', 'antigravity') },
     { source: 'desktop', label: 'desktop-insiders', baseDir: path.join(homeDir, '.gemini', 'antigravity-insiders') },
     { source: 'cli', label: 'cli', baseDir: path.join(homeDir, '.gemini', 'antigravity-cli') }
   ];
 
+  const hostHome = String(process.env.ANTIGRAVITY_HOST_HOME || '').trim();
+  if (homeDir === os.homedir() && hostHome && fs.existsSync(hostHome)) {
+    candidates.push(
+      { source: 'desktop', label: 'host-desktop', baseDir: path.join(hostHome, '.gemini', 'antigravity') },
+      { source: 'desktop', label: 'host-insiders', baseDir: path.join(hostHome, '.gemini', 'antigravity-insiders') },
+      { source: 'cli', label: 'host-cli', baseDir: path.join(hostHome, '.gemini', 'antigravity-cli') }
+    );
+  }
+
   for (const item of candidates) {
     const convDir = path.join(item.baseDir, 'conversations');
+    const resolved = path.resolve(convDir);
+    if (seenDirs.has(resolved)) continue;
     if (fs.existsSync(convDir)) {
+      seenDirs.add(resolved);
       sources.push({
         source: item.source,
         label: item.label,
@@ -279,7 +295,13 @@ export async function discoverConversationSources(homeDir = os.homedir()) {
   }
 
   const wslSources = await discoverWslSourceEntries();
-  sources.push(...wslSources);
+  for (const ws of wslSources) {
+    const resolved = path.resolve(ws.conversationsDir);
+    if (!seenDirs.has(resolved)) {
+      seenDirs.add(resolved);
+      sources.push(ws);
+    }
+  }
   return sources;
 }
 

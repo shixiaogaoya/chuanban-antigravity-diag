@@ -54,3 +54,18 @@ test('handles empty or truncated buffers safely without throwing', () => {
   assert.equal(partial.length, 1);
   assert.equal(partial[0].partial, true);
 });
+
+test('decodes 10-byte negative two-s complement varints without truncating subsequent fields', () => {
+  const negOne10Bytes = Buffer.from([0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x01]);
+  const msg = Buffer.concat([
+    Buffer.from([0x08]), // field 1, wire type 0
+    negOne10Bytes,
+    encodeLenField(7, Buffer.from('after-neg', 'utf8')),
+    encodeLenField(2, Buffer.concat([negOne10Bytes, encodeVarint(42)]))
+  ]);
+  const parsed = parseProtoAll(msg);
+  assert.equal(fieldToStr(getField(parsed, 7)), 'after-neg');
+  const packed = parsePackedVarints(getField(parsed, 2).buf);
+  assert.equal(packed.length, 2);
+  assert.equal(packed[1], 42);
+});

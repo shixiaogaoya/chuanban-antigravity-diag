@@ -49,6 +49,17 @@ export function buildReleaseBundle({
   if (!version && targetVersion !== VERSION) {
     throw new Error(`Version mismatch: package.json=${pkg.version}, src/lib/version.mjs=${VERSION}`);
   }
+  if (!version) {
+    const pluginPkg = JSON.parse(fs.readFileSync(path.join(sourceDir, 'plugin', 'plugin.json'), 'utf8'));
+    const sidecarPkg = JSON.parse(
+      fs.readFileSync(path.join(sourceDir, 'plugin', 'sidecars', 'diag_server', 'package.json'), 'utf8')
+    );
+    if (pluginPkg.version !== targetVersion || sidecarPkg.version !== targetVersion) {
+      throw new Error(
+        `Version mismatch: target=${targetVersion}, plugin.json=${pluginPkg.version}, diag_server/package.json=${sidecarPkg.version}`
+      );
+    }
+  }
 
   const tag = `v${targetVersion}`;
   const absOutDir = path.resolve(outDir);
@@ -78,6 +89,13 @@ export function buildReleaseBundle({
       const stPlugin = JSON.parse(fs.readFileSync(stPluginPath, 'utf8'));
       stPlugin.version = targetVersion;
       fs.writeFileSync(stPluginPath, JSON.stringify(stPlugin, null, 2) + '\n', 'utf8');
+
+      const stSidecarPkgPath = path.join(stageRoot, 'plugin', 'sidecars', 'diag_server', 'package.json');
+      if (fs.existsSync(stSidecarPkgPath)) {
+        const stSidecarPkg = JSON.parse(fs.readFileSync(stSidecarPkgPath, 'utf8'));
+        stSidecarPkg.version = targetVersion;
+        fs.writeFileSync(stSidecarPkgPath, JSON.stringify(stSidecarPkg, null, 2) + '\n', 'utf8');
+      }
 
       const stVerPath = path.join(stageRoot, 'src', 'lib', 'version.mjs');
       const stVerSrc = fs.readFileSync(stVerPath, 'utf8').replace(/export const VERSION = '[^']+';/, `export const VERSION = '${targetVersion}';`);

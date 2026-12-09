@@ -25,7 +25,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
-          fetch-depth: 30
+          fetch-depth: 0
 
       - name: Setup Node.js 22
         uses: actions/setup-node@v4
@@ -45,8 +45,9 @@ jobs:
           PKG_VER="$(node -e "process.stdout.write(require('./package.json').version)")"
           MOD_VER="$(node --input-type=module -e "import { VERSION } from './src/lib/version.mjs'; process.stdout.write(VERSION);")"
           PLUG_VER="$(node -e "process.stdout.write(require('./plugin/plugin.json').version)")"
-          if [ "$CLEAN_VER" != "$PKG_VER" ] || [ "$CLEAN_VER" != "$MOD_VER" ] || [ "$CLEAN_VER" != "$PLUG_VER" ]; then
-            echo "Version mismatch: tag=$TAG, package=$PKG_VER, version.mjs=$MOD_VER, plugin=$PLUG_VER" >&2
+          SIDECAR_VER="$(node -e "process.stdout.write(require('./plugin/sidecars/diag_server/package.json').version)")"
+          if [ "$CLEAN_VER" != "$PKG_VER" ] || [ "$CLEAN_VER" != "$MOD_VER" ] || [ "$CLEAN_VER" != "$PLUG_VER" ] || [ "$CLEAN_VER" != "$SIDECAR_VER" ]; then
+            echo "Version mismatch: tag=$TAG, package=$PKG_VER, version.mjs=$MOD_VER, plugin=$PLUG_VER, sidecar=$SIDECAR_VER" >&2
             exit 1
           fi
           mkdir -p dist-release

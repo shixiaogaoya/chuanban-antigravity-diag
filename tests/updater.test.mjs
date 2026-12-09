@@ -7,6 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+import zlib from 'node:zlib';
 import { VERSION as INSTALLED_VERSION, resolveDefaultPaths, runInstall } from '../install.mjs';
 import { buildReleaseBundle } from '../scripts/build-release.mjs';
 import {
@@ -22,19 +23,41 @@ import { VERSION } from '../src/lib/version.mjs';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, '..');
 
-test('version constants stay synchronized across package.json, plugin.json, install.mjs, and version.mjs', () => {
+function buildUnsafeTraversalTarGz(entryName) {
+  const hdr = Buffer.alloc(512, 0);
+  hdr.write(entryName, 0, Math.min(99, Buffer.byteLength(entryName)), 'utf8');
+  hdr.write('0000644\0', 100, 'ascii');
+  hdr.write('0000000\0', 108, 'ascii');
+  hdr.write('0000000\0', 116, 'ascii');
+  hdr.write('00000000000\0', 124, 'ascii');
+  hdr.write('00000000000\0', 136, 'ascii');
+  hdr.fill(0x20, 148, 156);
+  hdr.write('0', 156, 'ascii');
+  hdr.write('ustar\0', 257, 'ascii');
+  hdr.write('00', 263, 'ascii');
+  let sum = 0;
+  for (let i = 0; i < 512; i += 1) sum += hdr[i];
+  hdr.write(sum.toString(8).padStart(6, '0') + '\0 ', 148, 'ascii');
+  return zlib.gzipSync(Buffer.concat([hdr, Buffer.alloc(1024, 0)]));
+}
+
+test('version constants stay synchronized across package.json, plugin.json, diag_server, install.mjs, and version.mjs', () => {
   const pkg = JSON.parse(fs.readFileSync(path.join(repoRoot, 'package.json'), 'utf8'));
   const plugin = JSON.parse(fs.readFileSync(path.join(repoRoot, 'plugin', 'plugin.json'), 'utf8'));
+  const sidecarPkg = JSON.parse(
+    fs.readFileSync(path.join(repoRoot, 'plugin', 'sidecars', 'diag_server', 'package.json'), 'utf8')
+  );
   assert.equal(pkg.version, VERSION);
   assert.equal(plugin.version, VERSION);
+  assert.equal(sidecarPkg.version, VERSION);
   assert.equal(INSTALLED_VERSION, VERSION);
 });
 
 test('compareSemver, isAllowedUpdateUrl, and parseWindowsProxyServer handle edge cases strictly', () => {
-  assert.equal(compareSemver('2.1.0', '2.0.9'), 1);
-  assert.equal(compareSemver('v2.1.0', '2.1.0'), 0);
-  assert.equal(compareSemver('2.1.0-beta.1', '2.1.0'), -1);
-  assert.equal(compareSemver('2.1.0-beta.2', '2.1.0-beta.1'), 1);
+  assert.equal(compareSemver('3.0.0', '2.1.0'), 1);
+  assert.equal(compareSemver('v3.0.0', '3.0.0'), 0);
+  assert.equal(compareSemver('3.0.0-beta.1', '3.0.0'), -1);
+  assert.equal(compareSemver('3.0.0-beta.2', '3.0.0-beta.1'), 1);
 
   assert.equal(
     isAllowedUpdateUrl('https://github.com/shixiaogaoya/chuanban-antigravity-diag/releases/latest/download/latest.json'),
@@ -61,10 +84,11 @@ test('compareSemver, isAllowedUpdateUrl, and parseWindowsProxyServer handle edge
   assert.equal(parseWindowsProxyServer('socks=127.0.0.1:7891'), '');
 });
 
-test('loopback update check, sha256 verification, in-process hot upgrade, and failure rollback', async () => {
+test('loopback update check, mandatory sha256, unsafe archive rejection, hot upgrade, and clean rollback', async () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'diag-upd-'));
   const relDir = path.join(tmp, 'release');
   const badRelDir = path.join(tmp, 'bad-release');
+  const unsafeRelDir = path.join(tmp, 'unsafe-release');
   const homeDir = path.join(tmp, 'home');
   const paths = resolveDefaultPaths(homeDir);
   const dataDir = path.join(paths.sidecarDataDir, 'diag_server', 'data');
@@ -83,6 +107,18 @@ test('loopback update check, sha256 verification, in-process hot upgrade, and fa
       return;
     }
     if (urlPath === '/latest.json') {
+      if (mode === 'missing_sha') {
+        const m = JSON.parse(fs.readFileSync(path.join(relDir, 'latest.json'), 'utf8'));
+        m.sha256 = '';
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify(m));
+        return;
+      }
+      if (mode === 'unsafe_tar') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(fs.readFileSync(path.join(unsafeRelDir, 'latest.json')));
+        return;
+      }
       const m = JSON.parse(fs.readFileSync(path.join(relDir, 'latest.json'), 'utf8'));
       if (mode === 'bad_sha') {
         m.sha256 = '0'.repeat(64);
@@ -96,7 +132,8 @@ test('loopback update check, sha256 verification, in-process hot upgrade, and fa
       res.end(JSON.stringify(m));
       return;
     }
-    const filePath = path.join(mode === 'bad_install' ? badRelDir : relDir, path.basename(urlPath));
+    const baseDir = mode === 'bad_install' ? badRelDir : mode === 'unsafe_tar' ? unsafeRelDir : relDir;
+    const filePath = path.join(baseDir, path.basename(urlPath));
     if (fs.existsSync(filePath) && fs.statSync(filePath).isFile()) {
       res.writeHead(200, { 'Content-Type': 'application/octet-stream' });
       res.end(fs.readFileSync(filePath));
@@ -115,41 +152,61 @@ test('loopback update check, sha256 verification, in-process hot upgrade, and fa
 
     const built = buildReleaseBundle({
       outDir: relDir,
-      version: '2.9.9',
-      notes: '- Added hot update engine\n- Added SHA-256 verification',
+      version: '3.9.9',
+      notes: '- Added Zero-CDP quota engine\n- Added mandatory SHA-256 verification',
       baseDownloadUrl: serverOrigin,
       releaseUrl: `${serverOrigin}/release-notes`
     });
     assert.ok(fs.existsSync(built.bundlePath));
     assert.equal(built.changelog.length, 2);
 
-    // Prepare failing install archive (v3.0.0) to verify backup rollback
+    // Unsafe traversal tar fixture (v4.1.0)
+    fs.mkdirSync(unsafeRelDir, { recursive: true });
+    const unsafeGz = buildUnsafeTraversalTarGz('../evil.txt');
+    const unsafeBundle = path.join(unsafeRelDir, 'chuanban-diag-v4.1.0.tar.gz');
+    fs.writeFileSync(unsafeBundle, unsafeGz);
+    const unsafeSha = crypto.createHash('sha256').update(unsafeGz).digest('hex');
+    fs.writeFileSync(
+      path.join(unsafeRelDir, 'latest.json'),
+      JSON.stringify({
+        version: '4.1.0',
+        tag: 'v4.1.0',
+        minNodeVersion: '22.13.0',
+        bundleFile: 'chuanban-diag-v4.1.0.tar.gz',
+        bundleUrl: `${serverOrigin}/chuanban-diag-v4.1.0.tar.gz`,
+        sha256: unsafeSha,
+        bundleBytes: unsafeGz.length,
+        releaseUrl: `${serverOrigin}/unsafe`
+      })
+    );
+
+    // Prepare failing install archive (v4.0.0) to verify backup rollback
     fs.mkdirSync(badRelDir, { recursive: true });
     const badStage = path.join(tmp, 'bad-stage', 'chuanban-diag');
     fs.mkdirSync(path.join(badStage, 'plugin'), { recursive: true });
     fs.mkdirSync(path.join(badStage, 'src', 'sidecar'), { recursive: true });
-    fs.writeFileSync(path.join(badStage, 'plugin', 'plugin.json'), JSON.stringify({ name: 'chuanban-diag', version: '3.0.0' }));
+    fs.writeFileSync(path.join(badStage, 'plugin', 'plugin.json'), JSON.stringify({ name: 'chuanban-diag', version: '4.0.0' }));
     fs.writeFileSync(path.join(badStage, 'src', 'sidecar', 'server.mjs'), '// stub');
     fs.writeFileSync(path.join(badStage, 'install.mjs'), 'console.error("boom"); process.exit(2);\n');
-    const badBundle = path.join(badRelDir, 'chuanban-diag-v3.0.0.tar.gz');
+    const badBundle = path.join(badRelDir, 'chuanban-diag-v4.0.0.tar.gz');
     execFileSync('tar', ['-czf', badBundle, '-C', path.join(tmp, 'bad-stage'), 'chuanban-diag']);
     const badBuf = fs.readFileSync(badBundle);
     const badSha = crypto.createHash('sha256').update(badBuf).digest('hex');
     fs.writeFileSync(
       path.join(badRelDir, 'latest.json'),
       JSON.stringify({
-        version: '3.0.0',
-        tag: 'v3.0.0',
+        version: '4.0.0',
+        tag: 'v4.0.0',
         minNodeVersion: '22.13.0',
-        bundleFile: 'chuanban-diag-v3.0.0.tar.gz',
-        bundleUrl: `${serverOrigin}/chuanban-diag-v3.0.0.tar.gz`,
+        bundleFile: 'chuanban-diag-v4.0.0.tar.gz',
+        bundleUrl: `${serverOrigin}/chuanban-diag-v4.0.0.tar.gz`,
         sha256: badSha,
         bundleBytes: badBuf.length,
         releaseUrl: `${serverOrigin}/bad`
       })
     );
 
-    // 1. 404 (no published release yet) returns clean non-error status
+    // 1. 404 returns clean non-error status
     mode = '404';
     const r404 = await checkForUpdate({
       dataDir,
@@ -165,7 +222,34 @@ test('loopback update check, sha256 verification, in-process hot upgrade, and fa
     assert.equal(r404.updateAvailable, false);
     assert.equal(r404.error, '');
 
-    // 2. SHA-256 mismatch aborts upgrade cleanly without altering installed v2.1.0
+    // 2. Empty sha256 in latest.json is strictly rejected
+    mode = 'missing_sha';
+    const rMissingSha = await performUpgrade({
+      dataDir,
+      homeDir,
+      currentVersion: VERSION,
+      inProcessSidecar: true,
+      latestJsonUrl: latestUrl,
+      apiReleaseUrl: '',
+      allowLoopbackOrigin: serverOrigin
+    });
+    assert.equal(rMissingSha.ok, false);
+
+    // 3. Unsafe tar entry (../evil.txt) is rejected before extraction
+    mode = 'unsafe_tar';
+    const rUnsafe = await performUpgrade({
+      dataDir,
+      homeDir,
+      currentVersion: VERSION,
+      inProcessSidecar: true,
+      latestJsonUrl: latestUrl,
+      apiReleaseUrl: '',
+      allowLoopbackOrigin: serverOrigin
+    });
+    assert.equal(rUnsafe.ok, false);
+    assert.equal(rUnsafe.reason, 'unsafe_archive');
+
+    // 4. SHA-256 mismatch aborts upgrade cleanly without altering installed VERSION
     mode = 'bad_sha';
     const rBadSha = await performUpgrade({
       dataDir,
@@ -180,7 +264,7 @@ test('loopback update check, sha256 verification, in-process hot upgrade, and fa
     assert.equal(rBadSha.reason, 'sha256_mismatch');
     assert.equal(JSON.parse(fs.readFileSync(path.join(paths.pluginDir, 'plugin.json'), 'utf8')).version, VERSION);
 
-    // 3. Valid hot upgrade (v2.1.0 -> v2.9.9) updates pluginDir & records last-upgrade-result.json
+    // 5. Valid hot upgrade (VERSION -> 3.9.9) updates pluginDir with zero .bak-* siblings under plugins/
     mode = 'good';
     const chkGood = await checkForUpdate({
       dataDir,
@@ -193,7 +277,7 @@ test('loopback update check, sha256 verification, in-process hot upgrade, and fa
     });
     assert.equal(chkGood.ok, true);
     assert.equal(chkGood.updateAvailable, true);
-    assert.equal(chkGood.latestVersion, '2.9.9');
+    assert.equal(chkGood.latestVersion, '3.9.9');
 
     const rGood = await performUpgrade({
       dataDir,
@@ -207,20 +291,22 @@ test('loopback update check, sha256 verification, in-process hot upgrade, and fa
     assert.equal(rGood.ok, true);
     assert.equal(rGood.upgraded, true);
     assert.equal(rGood.hotReloading, true);
-    assert.equal(rGood.toVersion, '2.9.9');
-    assert.equal(JSON.parse(fs.readFileSync(path.join(paths.pluginDir, 'plugin.json'), 'utf8')).version, '2.9.9');
+    assert.equal(rGood.toVersion, '3.9.9');
+    assert.equal(JSON.parse(fs.readFileSync(path.join(paths.pluginDir, 'plugin.json'), 'utf8')).version, '3.9.9');
     assert.equal(fs.existsSync(path.join(dataDir, 'upgrade.lock')), false);
-    const stAfter = readUpdateStatus({ dataDir, currentVersion: '2.9.9' });
+    const pluginSiblings = fs.readdirSync(path.dirname(paths.pluginDir));
+    assert.equal(pluginSiblings.some((n) => n.includes('.bak-')), false);
+    const stAfter = readUpdateStatus({ dataDir, currentVersion: '3.9.9' });
     assert.equal(stAfter.updateAvailable, false);
     assert.equal(stAfter.lastUpgrade?.ok, true);
-    assert.equal(stAfter.lastUpgrade?.toVersion, '2.9.9');
+    assert.equal(stAfter.lastUpgrade?.toVersion, '3.9.9');
 
-    // 4. Failing installer rolls back & keeps v2.9.9 intact
+    // 6. Failing installer rolls back & keeps 3.9.9 intact
     mode = 'bad_install';
     const rFailInst = await performUpgrade({
       dataDir,
       homeDir,
-      currentVersion: '2.9.9',
+      currentVersion: '3.9.9',
       inProcessSidecar: true,
       latestJsonUrl: latestUrl,
       apiReleaseUrl: '',
@@ -228,7 +314,7 @@ test('loopback update check, sha256 verification, in-process hot upgrade, and fa
     });
     assert.equal(rFailInst.ok, false);
     assert.equal(rFailInst.reason, 'install_failed');
-    assert.equal(JSON.parse(fs.readFileSync(path.join(paths.pluginDir, 'plugin.json'), 'utf8')).version, '2.9.9');
+    assert.equal(JSON.parse(fs.readFileSync(path.join(paths.pluginDir, 'plugin.json'), 'utf8')).version, '3.9.9');
     assert.equal(fs.existsSync(path.join(dataDir, 'upgrade.lock')), false);
   } finally {
     server.close();
@@ -295,15 +381,15 @@ test('GitHub API asset digest shortcuts sha256 and short-circuits slower channel
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(
         JSON.stringify({
-          tag_name: 'v2.9.9',
+          tag_name: 'v3.9.9',
           html_url: `http://127.0.0.1:${server.address().port}/rel`,
           body: '- Faster release checks',
           assets: [
             {
-              name: 'chuanban-diag-v2.9.9.tar.gz',
+              name: 'chuanban-diag-v3.9.9.tar.gz',
               size: 12345,
               digest: `sha256:${digestHex}`,
-              browser_download_url: `http://127.0.0.1:${server.address().port}/chuanban-diag-v2.9.9.tar.gz`
+              browser_download_url: `http://127.0.0.1:${server.address().port}/chuanban-diag-v3.9.9.tar.gz`
             }
           ]
         })
@@ -340,7 +426,7 @@ test('GitHub API asset digest shortcuts sha256 and short-circuits slower channel
     const elapsedMs = performance.now() - t0;
     assert.equal(res.ok, true);
     assert.equal(res.updateAvailable, true);
-    assert.equal(res.latestVersion, '2.9.9');
+    assert.equal(res.latestVersion, '3.9.9');
     assert.equal(res.sha256, digestHex);
     assert.ok(elapsedMs < 750, `Expected digest grace short-circuit under 750ms, got ${elapsedMs.toFixed(1)}ms`);
   } finally {

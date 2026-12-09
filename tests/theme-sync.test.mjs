@@ -5,7 +5,6 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import {
   CdpDiagBridge,
-  HOST_APPEARANCE_ROW_INSTALL_EXPR,
   HOST_THEME_KEYS,
   HOST_THEME_SNAPSHOT_EXPR,
   HOST_THEME_WATCHER_INSTALL_EXPR
@@ -14,28 +13,28 @@ import {
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 test('sidecar frontend scripts parse cleanly without syntax errors', () => {
-  for (const rel of ['../src/ui/sidecar/app.js', '../src/ui/diag-logic.js', '../src/ui/diag-ui.js']) {
+  for (const rel of ['../src/ui/sidecar/app.js', '../src/ui/diag-logic.js']) {
     const code = fs.readFileSync(path.resolve(__dirname, rel), 'utf8');
     assert.doesNotThrow(() => new Function(code), `${rel} must parse cleanly`);
   }
+  const appJs = fs.readFileSync(path.resolve(__dirname, '../src/ui/sidecar/app.js'), 'utf8');
+  assert.match(appJs, /ag-sidecar-theme/);
+  assert.match(appJs, /parseCssColorLuminance/);
 });
 
-test('HOST_THEME_SNAPSHOT_EXPR, HOST_THEME_WATCHER_INSTALL_EXPR, and HOST_APPEARANCE_ROW_INSTALL_EXPR compile cleanly', () => {
+test('HOST_THEME_SNAPSHOT_EXPR and HOST_THEME_WATCHER_INSTALL_EXPR compile cleanly and handle oklch/lab', () => {
   assert.ok(HOST_THEME_KEYS.includes('--background'));
   assert.ok(HOST_THEME_KEYS.includes('--font-sans'));
   assert.doesNotThrow(() => new Function(`return (${HOST_THEME_SNAPSHOT_EXPR});`));
   assert.doesNotThrow(() => new Function(`return (${HOST_THEME_WATCHER_INSTALL_EXPR});`));
-  assert.doesNotThrow(() => new Function(`return (${HOST_APPEARANCE_ROW_INSTALL_EXPR});`));
+  assert.match(HOST_THEME_SNAPSHOT_EXPR, /oklch/);
+  assert.match(HOST_THEME_SNAPSHOT_EXPR, /oklab/);
   assert.match(HOST_THEME_WATCHER_INSTALL_EXPR, /chuanban-diag:theme-sync/);
   assert.match(HOST_THEME_WATCHER_INSTALL_EXPR, /chuanban-diag:request-theme/);
   assert.match(HOST_THEME_WATCHER_INSTALL_EXPR, /requestAnimationFrame/);
-  assert.match(HOST_APPEARANCE_ROW_INSTALL_EXPR, /data-ag-diag-update-row/);
-  assert.match(HOST_APPEARANCE_ROW_INSTALL_EXPR, /data-ag-plugin-ui/);
-  assert.match(HOST_APPEARANCE_ROW_INSTALL_EXPR, /检查中…/);
-  assert.doesNotMatch(HOST_APPEARANCE_ROW_INSTALL_EXPR, /上次检查: 刚刚/);
 });
 
-test('CdpDiagBridge.applyHostThemeSnapshot deduplicates identical snapshots and bumps seq on changes', () => {
+test('CdpDiagBridge.applyHostThemeSnapshot sanitizes url()/expression(), deduplicates snapshots, and bumps seq', () => {
   const bridge = new CdpDiagBridge();
   const initial = bridge.getCachedHostTheme();
   assert.equal(initial.seq, 0);
@@ -52,7 +51,9 @@ test('CdpDiagBridge.applyHostThemeSnapshot deduplicates identical snapshots and 
       '--background': '#242320',
       '--foreground': '#F3F0E4',
       'bad-key': 'ignored',
-      '--bad-val': 'red; body {}'
+      '--bad-val': 'red; body {}',
+      '--bad-url': 'url(https://evil.test/x.png)',
+      '--bad-expr': 'expression(alert(1))'
     }
   });
   assert.equal(changed1, true);

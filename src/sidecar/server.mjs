@@ -12,7 +12,8 @@ const [
   { getFxRate },
   { collectAllConversations, flushDiskCacheSync },
   { loadChuanbanTokenPricing },
-  { QUOTA_TTL_MS, hasExpiredQuotaBucket, loadCachedQuota, normalizeQuotaGroups, saveCachedQuota },
+  { QUOTA_TTL_MS, hasExpiredQuotaBucket, loadCachedQuota, normalizeBankedResets, normalizeQuotaGroups, saveCachedQuota },
+  { fetchOfficialQuotaCli },
   { checkForUpdate, performUpgrade, readUpdateStatus, resolveProxyUrl },
   { VERSION }
 ] = await Promise.all([
@@ -22,6 +23,7 @@ const [
   import(`${libBase}/parser.mjs`),
   import(`${libBase}/pricing.mjs`),
   import(`${libBase}/quota.mjs`),
+  import(`${libBase}/quota-cli.mjs`),
   import(`${libBase}/updater.mjs`),
   import(`${libBase}/version.mjs`)
 ]);
@@ -100,6 +102,7 @@ if (isStandalone && mockFilePath) {
 let cachedDataset = null;
 let cachedDatasetAtMs = 0;
 let inflightDatasetPromise = null;
+let inflightForceDatasetPromise = null;
 
 let quotaCache = loadCachedQuota(dataDir);
 let quotaFetchedAtMs = quotaCache?.updatedAtSec ? quotaCache.updatedAtSec * 1000 : 0;
@@ -113,10 +116,35 @@ async function getDataset(force = false) {
   if (!force && cachedDataset && now - cachedDatasetAtMs < 15000) {
     return cachedDataset;
   }
-  if (!force && inflightDatasetPromise) {
+  if (force) {
+    if (inflightForceDatasetPromise) {
+      return inflightForceDatasetPromise;
+    }
+    const job = (async () => {
+      if (inflightDatasetPromise) {
+        try {
+          await inflightDatasetPromise;
+        } catch {}
+      }
+      const res = await collectAllConversations({ dataDir, force });
+      cachedDataset = res;
+      cachedDatasetAtMs = Date.now();
+      return res;
+    })().finally(() => {
+      if (inflightForceDatasetPromise === job) {
+        inflightForceDatasetPromise = null;
+      }
+    });
+    inflightForceDatasetPromise = job;
+    return job;
+  }
+  if (inflightForceDatasetPromise) {
+    return inflightForceDatasetPromise;
+  }
+  if (inflightDatasetPromise) {
     return inflightDatasetPromise;
   }
-  const job = collectAllConversations({ dataDir, force })
+  const job = collectAllConversations({ dataDir, force: false })
     .then((res) => {
       cachedDataset = res;
       cachedDatasetAtMs = Date.now();
@@ -127,9 +155,7 @@ async function getDataset(force = false) {
         inflightDatasetPromise = null;
       }
     });
-  if (!force) {
-    inflightDatasetPromise = job;
-  }
+  inflightDatasetPromise = job;
   return job;
 }
 
@@ -148,59 +174,81 @@ async function getQuota({ force = false, bridgeInstance = null } = {}) {
   if (!needsFetch) {
     return {
       status: 'ready',
+      source: quotaCache?.source || 'cache',
       reason: '',
       cdpConnected: bridgeInstance ? bridgeInstance.getConnectedCount() > 0 : false,
       quota: quotaCache
     };
   }
 
-  if (!bridgeInstance) {
-    return {
-      status: quotaCache?.groups?.length ? 'stale' : 'no_cdp',
-      reason: 'no_bridge',
-      cdpConnected: false,
-      quota: quotaCache
-    };
-  }
-
-  if (!force && inflightQuotaPromise) {
+  if (inflightQuotaPromise) {
     return inflightQuotaPromise;
   }
 
   const useForce = Boolean(force || expired);
   const job = (async () => {
-    const res = await bridgeInstance.fetchHostQuota({ force: useForce });
-    const cdpConnected = bridgeInstance.getConnectedCount() > 0;
-    if (res?.ok) {
-      const groups = normalizeQuotaGroups(res.rawGroups);
-      if (groups.length > 0) {
-        quotaCache = {
-          updatedAtSec: Math.floor(Date.now() / 1000),
-          tier: String(res.tier || '').trim(),
-          groups
-        };
-        quotaFetchedAtMs = Date.now();
-        saveCachedQuota(dataDir, quotaCache);
-        return {
-          status: 'ready',
-          reason: '',
-          cdpConnected: true,
-          quota: quotaCache
-        };
+    const cdpConnected = Boolean(bridgeInstance && bridgeInstance.getConnectedCount() > 0);
+    let cdpReason = '';
+
+    if (cdpConnected) {
+      const res = await bridgeInstance.fetchHostQuota({ force: useForce });
+      if (res?.ok) {
+        const groups = normalizeQuotaGroups(res.rawGroups);
+        if (groups.length > 0) {
+          quotaCache = {
+            updatedAtSec: Math.floor(Date.now() / 1000),
+            tier: String(res.tier || '').trim(),
+            source: 'cdp',
+            description: String(res.description || '').trim(),
+            groups,
+            bankedResets: normalizeBankedResets(res.bankedResets)
+          };
+          quotaFetchedAtMs = Date.now();
+          saveCachedQuota(dataDir, quotaCache);
+          return {
+            status: 'ready',
+            source: 'cdp',
+            reason: '',
+            cdpConnected: true,
+            quota: quotaCache
+          };
+        }
       }
+      cdpReason = String(res?.reason || res?.error || '');
     }
-    const reason = String(res?.reason || res?.error || '');
-    const status =
-      reason === 'no_cdp_target'
-        ? quotaCache?.groups?.length
-          ? 'stale'
-          : 'no_cdp'
-        : quotaCache?.groups?.length
-          ? 'stale'
-          : 'unavailable';
+
+    const cliRes = await fetchOfficialQuotaCli({ force: useForce });
+    if (cliRes?.ok && cliRes.quota?.groups?.length > 0) {
+      quotaCache = {
+        updatedAtSec: Math.floor((cliRes.fetchedAtMs || Date.now()) / 1000),
+        tier: String(quotaCache?.tier || '').trim(),
+        source: 'agy-cli',
+        description: String(cliRes.quota.description || '').trim(),
+        groups: cliRes.quota.groups,
+        bankedResets: Array.isArray(cliRes.quota.bankedResets) ? cliRes.quota.bankedResets : []
+      };
+      quotaFetchedAtMs = Date.now();
+      saveCachedQuota(dataDir, quotaCache);
+      return {
+        status: 'ready',
+        source: 'agy-cli',
+        reason: '',
+        cdpConnected,
+        quota: quotaCache
+      };
+    }
+
+    const reason = String(cliRes?.errorCode || cdpReason || 'unavailable');
+    const status = quotaCache?.groups?.length
+      ? 'stale'
+      : reason === 'cli_not_found' && !cdpConnected
+        ? 'no_cdp'
+        : 'unavailable';
     return {
       status,
+      source: quotaCache?.source || 'none',
       reason,
+      error: String(cliRes?.error || ''),
       cdpConnected,
       quota: quotaCache
     };
@@ -210,9 +258,7 @@ async function getQuota({ force = false, bridgeInstance = null } = {}) {
     }
   });
 
-  if (!force) {
-    inflightQuotaPromise = job;
-  }
+  inflightQuotaPromise = job;
   return job;
 }
 
@@ -294,7 +340,8 @@ async function buildHealthPayload(bridgeInstance = null) {
     updateSummary: {
       updateAvailable: Boolean(updSt.updateAvailable),
       latestVersion: String(updSt.latestVersion || ''),
-      upgrading: Boolean(updSt.upgrading)
+      upgrading: Boolean(updSt.upgrading),
+      dismissedVersion: String(updSt.dismissedVersion || '')
     },
     dataDir,
     config
@@ -443,7 +490,7 @@ async function handleRpc(method, params = {}, bridgeInstance = null) {
   }
 
   if (method === 'query') {
-    if (mockFixture?.query) {
+    if (mockFixture?.query || Array.isArray(mockFixture?.conversations)) {
       const customPricing = mockFixture.customPricing || [];
       if (Array.isArray(mockFixture.conversations)) {
         const diag = queryDiagnosticsDataset(mockFixture.conversations, params, {
@@ -454,7 +501,7 @@ async function handleRpc(method, params = {}, bridgeInstance = null) {
           version: VERSION,
           config,
           fx: mockFixture.fx,
-          scanStats: mockFixture.query.scanStats || { sourceDirs: [], scannedDbs: 0, failedDbs: 0 },
+          scanStats: mockFixture.scanStats || mockFixture.query?.scanStats || { sourceDirs: [], scannedDbs: mockFixture.conversations.length, failedDbs: 0 },
           ...diag
         };
       }
@@ -468,7 +515,10 @@ async function handleRpc(method, params = {}, bridgeInstance = null) {
 
     const customPricing = loadChuanbanTokenPricing();
     const force = params?.force === 'hard' ? 'hard' : params?.force === true || params?.force === '1' || params?.force === 'true';
-    const [dataset, fx] = await Promise.all([getDataset(force), getFxRate(dataDir, config, { force: false })]);
+    const [dataset, fx] = await Promise.all([
+      getDataset(force),
+      getFxRate(dataDir, config, { force: false, nonBlocking: true })
+    ]);
     const diag = queryDiagnosticsDataset(dataset.conversations, params, {
       pricingCustomEntries: customPricing,
       thresholds: config.thresholds
@@ -625,6 +675,51 @@ if (args.has('--self-test')) {
   process.exit(0);
 }
 
+const MAX_STANDALONE_BODY_BYTES = 256 * 1024;
+
+function isAllowedStandaloneApiRequest(req) {
+  const hostHdr = String(req.headers.host || '').trim();
+  const hostOk = !hostHdr || /^(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?$/i.test(hostHdr);
+  const originHdr = String(req.headers.origin || '').trim();
+  const originOk = !originHdr || /^https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?$/i.test(originHdr);
+  const fetchSite = String(req.headers['sec-fetch-site'] || '').trim().toLowerCase();
+  const siteOk = fetchSite !== 'cross-site';
+  return hostOk && originOk && siteOk;
+}
+
+function readStandaloneBody(req, maxBytes = MAX_STANDALONE_BODY_BYTES) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let total = 0;
+    let settled = false;
+    const doneOk = (text) => {
+      if (!settled) {
+        settled = true;
+        resolve(text);
+      }
+    };
+    const doneErr = (err) => {
+      if (!settled) {
+        settled = true;
+        reject(err);
+      }
+    };
+    req.on('data', (chunk) => {
+      if (settled) return;
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      total += buf.length;
+      if (total > maxBytes) {
+        doneErr(Object.assign(new Error('Request body too large'), { statusCode: 413 }));
+        return;
+      }
+      chunks.push(buf);
+    });
+    req.on('end', () => doneOk(Buffer.concat(chunks).toString('utf8')));
+    req.on('error', (err) => doneErr(err));
+    req.on('aborted', () => doneErr(Object.assign(new Error('Request aborted'), { statusCode: 400 })));
+  });
+}
+
 if (isStandalone) {
   const port = standalonePortArg ? Number(standalonePortArg) || 0 : 0;
   const server = http.createServer(async (req, res) => {
@@ -650,22 +745,39 @@ if (isStandalone) {
       return;
     }
 
+    if (pathname.startsWith('/api/') && !isAllowedStandaloneApiRequest(req)) {
+      res.writeHead(403, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify({ error: 'Forbidden cross-origin request' }));
+      return;
+    }
+
     let body = '';
-    if (req.method !== 'GET') {
-      body = await new Promise((resolve) => {
-        let acc = '';
-        req.on('data', (chunk) => {
-          acc += chunk;
-        });
-        req.on('end', () => resolve(acc));
-      });
+    if (req.method !== 'GET' && req.method !== 'HEAD') {
+      try {
+        body = await readStandaloneBody(req);
+      } catch (err) {
+        const status = Number(err?.statusCode) || 400;
+        res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ error: err?.message || 'Bad request body' }));
+        return;
+      }
     }
 
     const params = Object.fromEntries(url.searchParams.entries());
-    if (body) {
+    if (body && body.trim()) {
       try {
-        Object.assign(params, JSON.parse(body));
-      } catch {}
+        const parsedBody = JSON.parse(body);
+        if (!parsedBody || typeof parsedBody !== 'object' || Array.isArray(parsedBody)) {
+          res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
+          res.end(JSON.stringify({ error: 'Invalid JSON body object' }));
+          return;
+        }
+        Object.assign(params, parsedBody);
+      } catch {
+        res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ error: 'Invalid JSON body' }));
+        return;
+      }
     }
 
     try {
@@ -812,10 +924,12 @@ if (isStandalone) {
       'config.mjs',
       'diagnostics.mjs',
       'fx.mjs',
+      'net-proxy.mjs',
       'parser.mjs',
       'pricing.mjs',
       'proto.mjs',
       'quota.mjs',
+      'quota-cli.mjs',
       'sources.mjs',
       'updater.mjs',
       'version.mjs'
@@ -897,10 +1011,12 @@ if (isStandalone) {
   updPollTimer.unref?.();
 
   const watchTimer = setInterval(() => {
+    if (updateUpgradeInFlight) return;
     const curSig = readCodeSig();
-    if (curSig !== bootCodeSig && !curSig.includes('missing')) {
+    if (curSig !== bootCodeSig && fs.existsSync(watchedPaths[0])) {
       const settled = watchedPaths.every((p) => {
         try {
+          if (!fs.existsSync(p)) return true;
           return Date.now() - fs.statSync(p).mtimeMs >= 250;
         } catch {
           return false;
